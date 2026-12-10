@@ -1,7 +1,7 @@
 """Apply external infrastructure settings to the release's Compose files."""
 import json
 import re
-import shlex
+import pkgutil
 from urllib.parse import urlencode, urlsplit
 
 from external_services import (S3_CHECK, SYSTEM_CA_DIRS, existing, kafka_connect_tls, kafka_tls_client_file, postgres_check, remove,
@@ -110,7 +110,7 @@ def configure_kafka_tls(tree, kafka, services):
     (tree / "volumes/pam-trust/kafka-client.properties").write_text(kafka_tls_client_file(target))
     client = f"{target.rsplit('/', 1)[0]}/client.properties"
     services["kafka-init"] = {"volumes": [mount, f"../../volumes/pam-trust/kafka-client.properties:{client}:ro"]}
-    return f" --command-config {client}"
+    return client
 
 
 
@@ -205,6 +205,27 @@ def configure_control_grpc_tls(tree, services):
 
 
 
+def configure_topic_batch(tree, brokers, client_properties):
+    definition = tree / "compose/infra/kafka.compose.yml"
+    text = definition.read_text()
+    start = text.index("  kafka-init:\n")
+    remaining = text[start + len("  kafka-init:\n"):]
+    next_service = re.search(r"^  [^ \n#]", remaining, re.M)
+    end = start + len("  kafka-init:\n") + next_service.start() if next_service else len(text)
+    init = text[start:end]
+    marker = "    entrypoint: bash\n    command:\n"
+    if marker not in init or "kafka-topics.sh" not in init:
+        raise ValueError("Неизвестный формат kafka-init в дистрибутиве")
+    source = tree / "volumes/InitTopics.java"
+    source.write_bytes(pkgutil.get_data("external_aio", "InitTopics.java"))
+    args = ["--class-path", "/opt/bitnami/kafka/libs/*", "/tmp/InitTopics.java", brokers]
+    if client_properties:
+        args.append(client_properties)
+    init = (init.split(marker)[0] + "    entrypoint: java\n    command: " + json.dumps(args)
+            + "\n    volumes:\n      - ${COMPOSE_VOLUMES_PATH?err}/InitTopics.java:/tmp/InitTopics.java:ro\n")
+    return text[:start] + init + text[end:], init
+
+
 def configure_external_aio(tree, profile, config):
     values = {}
     files = set()
@@ -252,30 +273,18 @@ def configure_external_aio(tree, profile, config):
             raise ValueError("Для внешней Kafka выберите профиль all")
         brokers = kafka["bootstrap_servers"]
         files.add("kafka")
-        bootstrap = shlex.quote(",".join(brokers))
+        bootstrap = ",".join(brokers)
         client_option = configure_kafka_tls(tree, kafka, services) if kafka["security_protocol"] == "SSL" else ""
         for file in ("envs/infra/kafka-connect.env", "envs/infra/kafka-connectors-config.env"):
             update(tree / file, lambda text: text.replace("kafka:9091", ",".join(brokers)))
         update(tree / "envs/services/event-sender.env", lambda text: replace_event_brokers(text, brokers, "kafka:9091"))
         update(tree / "volumes/rsyslog/rsyslog.conf", lambda text: text.replace(
             'broker=["kafka:9091"]', "broker=" + json.dumps(brokers)))
-        # Retain the release's topic list and initialize it with the packaged Kafka CLI.
-        definitions = (stock / "infra/kafka.compose.yml").read_text()
-        init = definitions[definitions.index("  kafka-init:\n"):].split("    command:\n", 1)[0]
-        init += f"""    command:
-      - -ec
-      - |
-        for attempt in 1 2 3 4 5; do
-          if existing_topics=$$(kafka-topics.sh --bootstrap-server {bootstrap}{client_option} --list); then break; fi
-          if [ "$$attempt" -eq 5 ]; then exit 1; fi
-          sleep 3
-        done
-        for topic in $$KAFKA_TOPIC_LIST; do
-          if grep -Fxq -- "$$topic" <<< "$$existing_topics"; then continue; fi
-          kafka-topics.sh --bootstrap-server {bootstrap}{client_option} --create --if-not-exists --topic "$$topic" --partitions 1 --replication-factor 1
-        done
-"""
+        _, init = configure_topic_batch(tree, bootstrap, client_option)
         (stock / "infra/kafka-external.compose.yml").write_text("services:\n" + init)
+    elif profile == "all":
+        definition, _ = configure_topic_batch(tree, "kafka:9091", "")
+        (stock / "infra/kafka.compose.yml").write_text(definition)
 
     if existing(storage):
         endpoint, tls = s3_values(storage)

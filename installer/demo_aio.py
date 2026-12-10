@@ -25,6 +25,7 @@ from aio import CONNECT_PROBE, VAULT_COMPOSE_RUN, configure, install_aio, store_
 from config_storage import save_configuration, storage_options
 from external_aio import configure_external_aio
 from ha import install_ha, validate_ha_target
+from image_cache import load_command
 from install_config import config_template, port, require_text, upgrade_plan, use_portal_certificate, wizard_plan
 from local_aio import HOST, free_local_port, prepare, write_private_json
 from maintenance import local_lock, maintain, target_name
@@ -331,9 +332,9 @@ class Trial:
                 images = (sorted((tree / "images").glob("*.tar.gz")) if native_aio(self.bundle)
                           else image_files(self.bundle, model))
                 for index, name in enumerate(images, start=1):
-                    self.progress(25 + 40 * (index - 1) // len(images), f"Загружаю образы из дистрибутива · {index} из {len(images)}")
+                    self.progress(25 + 40 * (index - 1) // len(images), f"Проверяю образы дистрибутива · {index} из {len(images)}")
                     subprocess.run(
-                        ["docker", "load", "--input", str(tree / name)],
+                        ["sh", "-ec", load_command(tree / name), "pam-load-image", str(tree / name)],
                         stdout=log, stderr=log, check=True, timeout=240,
                     )
                 self.compose_up(tree, log)

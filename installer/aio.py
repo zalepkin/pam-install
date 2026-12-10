@@ -12,6 +12,7 @@ import tempfile
 from config_storage import VAULT_KEY, VAULT_MOUNT, save_configuration
 from external_aio import configure_external_aio
 from install_config import installation_plan, read_install_config, use_portal_certificate
+from image_cache import prepare_remote_loader
 from payload import inspect_bundle, materialize, native_aio
 from preflight import ssh_command, ssh_environment, ssh_session, valid_host
 from stage import check_target, transfer
@@ -93,7 +94,7 @@ services=$(compose config --services) || exit 52
 if [ "$7" != stock ]; then
 for image in images/*.tar.gz; do
     [ -f "$image" ] || exit 53
-    docker load --input "$image" >/dev/null || exit 53
+    sh pam-load-image.sh "$image" >/dev/null || exit 53
 done
 fi
 for image in $refs; do
@@ -368,6 +369,14 @@ def install_aio_session(args, parameters, storage, progress):
             shutil.copyfile(balance["ca_certificate"], target)
             balance_ca = "/bpam/volumes/traefik-certs-custom/lb-ca.pem"
         configure_external_aio(tree, args.profile, parameters)
+        prepare_remote_loader(tree)
+        if stock:
+            makefile = tree / "Makefile"
+            recipe = makefile.read_text()
+            command = 'docker load -i "$$image";'
+            if recipe.count(command) != 1:
+                raise ValueError("Не найдена штатная команда загрузки образов")
+            makefile.write_text(recipe.replace(command, 'sh pam-load-image.sh "$$image" || exit 1;'))
         store_credentials(args.credentials_out, credentials)
         progress(40, "Передаю файлы на ВМ…")
         transfer(tree, args, size)

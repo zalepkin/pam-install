@@ -20,7 +20,7 @@ def main():
         shutil.copyfile(source / "client.py", app / "__main__.py")
         for module in (
             "aio.py", "config_storage.py", "demo_aio.py", "external_aio.py", "external_ha.py", "external_services.py",
-            "ha.py", "install_config.py", "local_aio.py", "maintenance.py", "payload.py", "preflight.py",
+            "InitTopics.java", "image_cache.py", "ha.py", "install_config.py", "local_aio.py", "maintenance.py", "payload.py", "preflight.py",
             "stage.py", "terminal_wizard.py", "wizard_config.py",
         ):
             shutil.copyfile(source / module, app / module)
