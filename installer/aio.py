@@ -206,7 +206,7 @@ APPLY_ERRORS = {
 
 def fix_stock_event_filters(tree):
     variables = (tree / "envs/.env").read_text()
-    if not re.search(r"^RELEASE_VERSION=2\.7\.2\s*$", variables, re.M):
+    if not re.search(r"^RELEASE_VERSION=(?:2\.7\.2|2\.8\.0)\s*$", variables, re.M):
         return
     config = tree / "envs/infra/kafka-connectors-config.env"
     original = config.read_text()
@@ -273,6 +273,25 @@ def configure_startup_order(tree):
 
 
 
+def configure_aio_28(tree):
+    migrations = tree / "volumes/database/migrations"
+    # The stock SQL runner reads only top-level files in lexical order.
+    role_sql = "001-role_id_to_keycloak_id.sql"
+    shutil.copyfile(migrations / "2.8" / role_sql, migrations / "002-role_id_to_keycloak_id.sql")
+    overlay = tree / "compose/overlays/all.compose.yml"
+    text = overlay.read_text()
+    for service, dependency in (("postgersql-insert-query-pam", "terraform-web-auth"),
+                                ("control", "postgersql-insert-query-pam")):
+        marker = f"  {service}:\n    depends_on:\n"
+        if text.count(marker) != 1:
+            raise ValueError(f"В профиле PAM 2.8 отсутствует ожидаемая настройка {service}")
+        text = text.replace(marker, marker + f"      {dependency}:\n        condition: service_completed_successfully\n")
+    marker = "  kafka:\n    depends_on:\n"
+    if text.count(marker) != 1:
+        raise ValueError("В профиле PAM 2.8 отсутствует ожидаемая настройка Kafka")
+    overlay.write_text(text.replace(marker, "  kafka:\n    healthcheck:\n      timeout: 60s\n    depends_on:\n"))
+
+
 def configure(tree, domain, profile, *, stock=False):
     paths = (
         "Makefile", "envs/.env", f"compose/stacks/{profile}.compose.yml",
@@ -285,9 +304,14 @@ def configure(tree, domain, profile, *, stock=False):
     username = base.get("KEYCLOAK_USERS_PAM_ADMIN_USERNAME", "").strip().strip("'\x22")
     if not username or set(SECRET_VARIABLES) - base.keys():
         raise ValueError("Шаблоны учётных данных не совпадают с поддерживаемым форматом AIO")
-    if profile == "all" and not stock:
-        fix_stock_event_filters(tree)
-        configure_startup_order(tree)
+    if profile == "all":
+        release_28 = base.get("RELEASE_VERSION") == "2.8.0"
+        if not stock or release_28:
+            fix_stock_event_filters(tree)
+        if not stock:
+            configure_startup_order(tree)
+        if release_28:
+            configure_aio_28(tree)
     values = {name: "PAM9a" + secrets.token_hex(18) for name in SECRET_VARIABLES}
     fd = os.open(tree / ".env", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as output:
