@@ -327,6 +327,7 @@ def run_local(args, release, config, plan, custom):
     if not yes(f"Запустить локальный стенд AIO · порт {pam_port}?"):
         return {"release": release["release"], "state": "cancelled", **plan}
     trial = Trial(args.bundle.resolve(strict=True), pam_port, on_status=lambda message: print(message, file=sys.stderr))
+    print(f"Каталог для сбора логов и удаления: {trial.root / 'deployment'}", file=sys.stderr)
     trial.install(config, storage)
     if trial.state["phase"] != "ready":
         raise ValueError(trial.state["message"])

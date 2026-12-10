@@ -9,6 +9,7 @@ import pkgutil
 from pathlib import Path
 import re
 import secrets
+import shutil
 import ssl
 import subprocess
 import sys
@@ -26,6 +27,7 @@ from external_aio import configure_external_aio
 from ha import install_ha, validate_ha_target
 from install_config import config_template, port, require_text, upgrade_plan, use_portal_certificate, wizard_plan
 from local_aio import HOST, prepare, write_private_json
+from maintenance import local_lock, maintain, target_name
 from payload import inspect_bundle, load_manifest, materialize, native_aio
 from preflight import validate_host_target
 from wizard_config import configuration
@@ -208,6 +210,9 @@ class Trial:
             "message": "Дистрибутив готов. Установка начнётся по кнопке.",
         }
         self.lock = threading.Lock()
+        self.maintenance_lock = threading.Lock()
+        self.state["local_directory"] = str(self.root / "deployment")
+        self.installed_target = self.state["local_directory"] if resume else None
         if resume is not None:
             compose_file = self.root / "deployment" / "lab.compose.json"
             self.project = json.loads(compose_file.read_text())["name"]
@@ -225,8 +230,12 @@ class Trial:
 
     def start(self, topology, target, payload, storage):
         with self.lock:
-            if self.state["phase"] != "idle":
+            if self.state["phase"] != "idle" or self.maintenance_lock.locked():
                 return False
+            if topology == "local":
+                self.installed_target = self.state["local_directory"]
+            elif topology == "aio":
+                self.installed_target = target_name(target)
             self.state.update(phase="running", message="Проверяю площадку и готовлю дистрибутив…")
         threading.Thread(target=self.run, args=(topology, target, payload, storage), daemon=True).start()
         return True
@@ -267,6 +276,10 @@ class Trial:
             payload.clear()
 
     def install(self, config, storage=None):
+        with local_lock(self.root):
+            self.install_local(config, storage)
+
+    def install_local(self, config, storage):
         tree = self.root / "deployment"
         log_path = self.root / "install.log"
         try:
@@ -369,15 +382,69 @@ def handler(trial, token_path, origin, html):
             else:
                 self.respond(HTTPStatus.NOT_FOUND)
 
+        def maintenance(self, action):
+            if not trial.maintenance_lock.acquire(blocking=False):
+                self.respond_json(HTTPStatus.CONFLICT, {"error": "Уже выполняется операция обслуживания"})
+                return
+            try:
+                with trial.lock:
+                    if action == "uninstall" and trial.state["phase"] == "running":
+                        raise ValueError("Дождитесь завершения установки")
+                data = self.request_config()
+                if not isinstance(data, dict):
+                    raise ValueError("Укажите параметры инсталляции")
+                directory = require_text(data, "directory", "площадка").strip()
+                topology = data.get("topology")
+                if topology not in ("local", "aio"):
+                    raise ValueError("Обслуживание доступно для AIO")
+                args = SimpleNamespace(directory=directory, host=None, confirm=data.get("confirm"))
+                if topology == "aio":
+                    args.host = require_text(data, "host", "SSH").strip()
+                    args.user = require_text(data, "user", "SSH").strip()
+                    args.port = port(data.get("port", 22), "SSH")
+                    args.known_hosts = Path(data["known_hosts"]) if data.get("known_hosts") else None
+                    if data.get("authentication") == "password":
+                        args.ssh_password = data.get("ssh_password", "")
+                    else:
+                        args.identity = Path(require_text(data, "identity", "SSH"))
+                if action == "logs":
+                    with tempfile.TemporaryFile() as output:
+                        maintain(args, action, output)
+                        size = output.tell()
+                        output.seek(0)
+                        self.send_response(HTTPStatus.OK)
+                        self.send_header("Content-Type", "application/octet-stream")
+                        self.send_header("Content-Disposition", 'attachment; filename="pam-10min.log"')
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", str(size))
+                        self.end_headers()
+                        shutil.copyfileobj(output, self.wfile)
+                else:
+                    maintain(args, action, subprocess.DEVNULL)
+                    if target_name(args) == trial.installed_target:
+                        with trial.lock:
+                            for key in ("portal", "username", "password"):
+                                trial.state.pop(key, None)
+                            trial.state.update(phase="removed", message="Инсталляция удалена.")
+                    self.respond_json(HTTPStatus.OK, {"message": "Инсталляция удалена."})
+            except (OSError, EOFError, ValueError, TypeError, subprocess.SubprocessError) as error:
+                message = str(error) if isinstance(error, ValueError) else "Проверьте доступ к Docker, SSH и каталогу деплоя"
+                self.respond_json(HTTPStatus.BAD_REQUEST, {"error": message})
+            finally:
+                trial.maintenance_lock.release()
+
         def do_POST(self):
             if (
                 not self.check_host()
-                or self.path not in (token_path + "start", token_path + "plan")
+                or self.path not in [token_path + op for op in ("start", "plan", "logs", "uninstall")]
                 or self.headers.get("Origin") != origin
             ):
                 self.respond(HTTPStatus.FORBIDDEN)
                 return
             try:
+                if self.path in (token_path + "logs", token_path + "uninstall"):
+                    self.maintenance(self.path.rsplit("/", 1)[1])
+                    return
                 request = self.request_config()
                 if not isinstance(request, dict):
                     raise ValueError("Некорректный запрос настройки установки")

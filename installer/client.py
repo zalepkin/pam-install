@@ -13,6 +13,7 @@ from aio import PROFILES, install_aio
 from demo_aio import add_web_options, serve
 from ha import install_ha
 from install_config import config_template, installation_plan, read_install_config
+from maintenance import cli as maintenance_cli
 from payload import MODES, inspect_bundle, materialize, sha256
 from preflight import add_host_options, add_ssh_options, main as preflight, validate_host_options
 from stage import stage_bundle
@@ -56,6 +57,16 @@ def main():
     add_ssh_options(ha)
     ha.add_argument("--check-only", action="store_true", help="проверить бандл и плейбуки без доступа к ВМ")
     ha.add_argument("--sha256")
+    for action, label in (("logs", "снять логи всех контейнеров AIO за 10 минут"),
+                          ("uninstall", "удалить контейнеры, сети и тома AIO")):
+        manage = commands.add_parser(action, help=label)
+        manage.add_argument("--directory", required=True, help="каталог деплоя AIO")
+        manage.add_argument("--host", help="адрес ВМ для работы по SSH")
+        manage.add_argument("--user", default="")
+        manage.add_argument("--port", type=int, default=22)
+        add_ssh_options(manage)
+        if action == "logs":
+            manage.add_argument("--output", type=Path, default=Path("pam-10min.log"))
     plan = commands.add_parser("plan", help="проверить файл параметров и показать состав установки")
     plan.add_argument("mode", choices=MODES)
     plan.add_argument("config", type=Path)
@@ -93,7 +104,9 @@ def main():
         if args.command == "web":
             serve(args, web)
             return 0
-        if args.command == "prepare":
+        if args.command in ("logs", "uninstall"):
+            result = maintenance_cli(args)
+        elif args.command == "prepare":
             output = args.output.parent.resolve(strict=True) / args.output.name
             result = materialize(args.bundle, args.mode, output)
         elif args.command == "stage":

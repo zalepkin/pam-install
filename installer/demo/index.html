@@ -259,6 +259,16 @@
         <a id="portal" class="portal" target="_blank" rel="noopener noreferrer">Открыть портал PAM</a>
       </div>
     </section>
+    <section class="card" id="maintenance">
+      <h2>Обслуживание AIO</h2>
+      <label id="manage-local" class="field">Каталог deployment локальной установки<input id="manage-dir"></label>
+      <p class="muted" id="manage-remote" hidden>Для подключения используются адрес ВМ, каталог установки и параметры SSH из формы выше.</p>
+      <div class="actions">
+        <button type="button" id="logs">Скачать логи за 10 минут</button>
+        <button type="button" id="uninstall">Удалить инсталляцию</button>
+      </div>
+      <p id="manage-status" role="status"></p>
+    </section>
   </main>
 
   <script>
@@ -325,6 +335,11 @@
           field.querySelector("input,select").disabled = !show;
         }
       }
+      byId("maintenance").hidden = topology.value === "ha";
+      byId("manage-local").hidden = topology.value !== "local";
+      byId("manage-remote").hidden = topology.value !== "aio";
+      byId("logs").disabled = busy || phase === "loading";
+      byId("uninstall").disabled = busy || phase === "loading" || phase === "running";
       review.disabled = busy || phase === "running" || phase === "loading";
       start.hidden = phase === "ready";
       const needsPlan = form.elements.flow.value !== "auto";
@@ -499,6 +514,8 @@
         if (!response.ok) throw new Error();
         const state = await response.json();
         phase = state.phase;
+        if (!byId("manage-dir").value) byId("manage-dir").value = state.local_directory || "";
+        if (phase === "removed") byId("result").hidden = true;
         const ha = topology.querySelector('option[value="ha"]');
         ha.hidden = ha.disabled = !state.modes.includes("ha");
         if (ha.disabled && topology.value === "ha") topology.value = "aio";
@@ -540,6 +557,40 @@
         pollTimer = setTimeout(refresh, 2500);
       }
     }
+    async function manage(action) {
+      const status = byId("manage-status");
+      const data = {topology: topology.value};
+      if (topology.value === "local") data.directory = byId("manage-dir").value.trim();
+      else {
+        for (const field of form.querySelectorAll("#target-aio [name], #target-ssh [name]:not(:disabled)")) {
+          if (field.type === "radio" && !field.checked) continue;
+          data[field.name] = field.type === "number" ? Number(field.value) : field.type === "password" ? field.value : field.value.trim();
+        }
+      }
+      if (!data.directory) { status.textContent = "Укажите каталог установки."; return; }
+      if (action === "uninstall") {
+        const name = data.host ? data.user + "@" + data.host + ":" + (data.port || 22) + " " + data.directory : data.directory;
+        data.confirm = prompt("Будут удалены контейнеры, сети и тома PAM вместе с данными в томах. Файлы каталога и внешние сервисы сохранятся. Для подтверждения введите цель целиком:\n" + name);
+        if (data.confirm !== name) { status.textContent = "Удаление отменено."; return; }
+      }
+      busy = true;
+      sync();
+      status.textContent = action === "logs" ? "Собираю логи…" : "Удаляю инсталляцию…";
+      try {
+        const response = await fetch(action, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)});
+        if (!response.ok) throw new Error((await response.json()).error);
+        if (action === "logs") {
+          const url = URL.createObjectURL(await response.blob());
+          const a = document.createElement("a");
+          a.href = url; a.download = "pam-10min.log"; a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+          status.textContent = "Логи готовы.";
+        } else status.textContent = "Инсталляция удалена.";
+      } catch (error) { status.textContent = error.message; }
+      finally { busy = false; await refresh(); }
+    }
+    byId("logs").onclick = () => manage("logs");
+    byId("uninstall").onclick = () => manage("uninstall");
     review.addEventListener("click", () => post("plan"));
     form.addEventListener("submit", (event) => {
       event.preventDefault();
