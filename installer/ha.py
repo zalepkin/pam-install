@@ -361,7 +361,7 @@ def save_ha_vault(tree, deployer, domain, balance, payload):
                    timeout=60, check=True)
 
 
-def install_ha(args, config=None, storage=None):
+def install_ha(args, config=None, storage=None, progress=lambda percent, message: None):
     if config is None:
         config = read_install_config(args.config)
     plan = wizard_plan("ha", config, args.check_only)
@@ -371,6 +371,7 @@ def install_ha(args, config=None, storage=None):
         raise ValueError(". ".join(pending))
     settings = validate_ha_target(args)
     tree = args.output.parent.resolve(strict=True) / args.output.name
+    progress(10, "Распаковываю HA…")
     result = materialize(args.bundle, "ha", tree)
     if not args.check_only:
         template = tree / "hosts/example/inventory/group_vars/all/01_sensetive.yml"
@@ -391,6 +392,7 @@ def install_ha(args, config=None, storage=None):
     if existing(balance_config):
         skip.add("load-balancer")
     steps.extend(step for step in STEPS if step[0] not in skip)
+    progress(30, "Проверяю состав поставки HA…")
     deployer, controller, images, aliases = image_plan(args.bundle, tree, config)
     result.update(directory=str(tree), image_count=len(images), aliases=aliases, checks_only=args.check_only,
                   parameters_to_connect=custom)
@@ -421,7 +423,9 @@ def install_ha(args, config=None, storage=None):
             node = check_node(address, node_port, roles, args, log)
             if node is not None:
                 apps.append(node)
+        progress(50, "Загружаю образы на узлы…")
         load_nodes(tree, apps, images, aliases, log)
+        progress(70, "Выполняю плейбуки HA…")
         run_playbooks(tree, environment, deployer, args, domain, balance, log, steps)
         run, image = docker_runner(tree, deployer)
         tls_args = ["-k"]

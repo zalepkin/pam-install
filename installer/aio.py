@@ -311,12 +311,12 @@ def validate_portal_domain(domain):
         raise ValueError("Для портала укажите DNS-имя, например pam.example.org")
 
 
-def install_aio(args, parameters=None, storage=None):
+def install_aio(args, parameters=None, storage=None, progress=lambda percent, message: None):
     with ssh_session(args):
-        return install_aio_session(args, parameters, storage)
+        return install_aio_session(args, parameters, storage, progress)
 
 
-def install_aio_session(args, parameters, storage):
+def install_aio_session(args, parameters, storage, progress):
     validate_portal_domain(args.domain)
     args.mode = "aio"
     if parameters is None:
@@ -328,10 +328,12 @@ def install_aio_session(args, parameters, storage):
     balance_ca = ""
     if balance["source"] == "existing" and parameters["tls"]["source"] == "generated":
         balance_ca = "/bpam/volumes/certs/ca.pem"
+    progress(5, "Проверяю ВМ и дистрибутив…")
     check_target(args)
     size = inspect_bundle(args.bundle)["modes"]["aio"]["bytes"]
     with tempfile.TemporaryDirectory(prefix="pam-install-aio-") as directory:
         tree = Path(directory) / "deployment"
+        progress(15, "Распаковываю дистрибутив…")
         result = materialize(args.bundle, "aio", tree)
         stock = native_aio(args.bundle) and parameters == read_install_config()
         credentials = configure(tree, args.domain, args.profile, stock=stock)
@@ -343,6 +345,7 @@ def install_aio_session(args, parameters, storage):
             balance_ca = "/bpam/volumes/traefik-certs-custom/lb-ca.pem"
         configure_external_aio(tree, args.profile, parameters)
         store_credentials(args.credentials_out, credentials)
+        progress(40, "Передаю файлы на ВМ…")
         transfer(tree, args, size)
     command = ssh_command(
         args, shlex.join(("sh", "-c", APPLY, "pam-aio", args.directory, args.profile, args.domain,
@@ -350,6 +353,7 @@ def install_aio_session(args, parameters, storage):
                                str(parameters["tls"].get("control_grpc", False)).lower(),
                                "stock" if stock else "custom")),
     )
+    progress(65, "Запускаю деплой на ВМ и проверяю сервисы…")
     completed = subprocess.run(
         command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         timeout=45 * 60, check=False, env=ssh_environment(args),

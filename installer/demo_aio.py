@@ -193,19 +193,22 @@ def wait_for_services(compose_file):
 
 
 class Trial:
-    def __init__(self, bundle, port, resume=None, wizard_port=None, on_status=None):
+    def __init__(self, bundle, port, resume=None, wizard_port=None, on_status=None, retry_from=None):
         self.bundle = bundle
         self.port = port
         self.wizard_port = wizard_port
         self.on_status = on_status
+        self.retry_settings = None
         self.project = f"pam-aio-demo-{secrets.token_hex(4)}"
         scratch = "/private/tmp" if sys.platform == "darwin" else None
-        self.root = resume if resume is not None else Path(tempfile.mkdtemp(prefix="pam-aio-demo-", dir=scratch))
+        self.root = resume or retry_from or Path(tempfile.mkdtemp(prefix="pam-aio-demo-", dir=scratch))
         summary = inspect_bundle(bundle)
         self.state = {
             "release": summary["release"],
             "modes": list(summary["modes"]),
             "pam_port": port,
+            "progress": 0,
+            "can_continue": False,
             "phase": "idle",
             "message": "Дистрибутив готов. Установка начнётся по кнопке.",
         }
@@ -213,6 +216,13 @@ class Trial:
         self.maintenance_lock = threading.Lock()
         self.state["local_directory"] = str(self.root / "deployment")
         self.installed_target = self.state["local_directory"] if resume else None
+        if retry_from is not None:
+            model = json.loads((retry_from / "deployment/lab.compose.json").read_text())
+            self.project = model["name"]
+            self.port = int(next(p["published"] for p in model["services"]["traefik"]["ports"] if int(p["target"]) == 443))
+            self.installed_target = self.state["local_directory"]
+            self.state.update(phase="error", can_continue=True, pam_port=self.port, progress=65,
+                              message=f"Предыдущий запуск остановился. Журнал: {self.root / 'install.log'}")
         if resume is not None:
             compose_file = self.root / "deployment" / "lab.compose.json"
             self.project = json.loads(compose_file.read_text())["name"]
@@ -224,19 +234,32 @@ class Trial:
 
     def update(self, phase, message, **details):
         with self.lock:
+            if phase == "ready":
+                details.update(progress=100, can_continue=False)
             self.state.update(phase=phase, message=message, **details)
+            percent = self.state["progress"]
         if self.on_status is not None:
-            self.on_status(message)
+            self.on_status(f"{percent}% · {message}")
+
+    def progress(self, percent, message):
+        self.update("running", message, progress=percent)
 
     def start(self, topology, target, payload, storage):
         with self.lock:
-            if self.state["phase"] != "idle" or self.maintenance_lock.locked():
+            if self.state["phase"] not in ("idle", "removed", "error") or self.maintenance_lock.locked() or self.state["can_continue"]:
                 return False
+            if self.state["phase"] != "idle":
+                self.retry_settings = None
+                for key in ("credentials_file", "directory", "configuration_file", "vault_configuration", "configuration_warnings"):
+                    self.state.pop(key, None)
+                self.root = Path(tempfile.mkdtemp(prefix="pam-aio-demo-", dir=self.root.parent))
+                self.project = f"pam-aio-demo-{secrets.token_hex(4)}"
+                self.state["local_directory"] = str(self.root / "deployment")
             if topology == "local":
                 self.installed_target = self.state["local_directory"]
             elif topology == "aio":
                 self.installed_target = target_name(target)
-            self.state.update(phase="running", message="Проверяю площадку и готовлю дистрибутив…")
+            self.state.update(phase="running", progress=1, message="Проверяю площадку и готовлю дистрибутив…")
         threading.Thread(target=self.run, args=(topology, target, payload, storage), daemon=True).start()
         return True
 
@@ -249,12 +272,14 @@ class Trial:
                 if topology == "local":
                     self.port = target.port
                     self.install(config, storage)
+                    if self.state["phase"] == "error" and self.state["can_continue"] and (storage.directory or storage.vault):
+                        self.retry_settings = (payload.copy(), storage)
                     return
                 if topology == "aio":
-                    result = install_aio(target, config, storage)
+                    result = install_aio(target, config, storage, self.progress)
                     message = "Установка AIO завершена."
                 else:
-                    result = install_ha(target, config, storage)
+                    result = install_ha(target, config, storage, self.progress)
                     if target.check_only:
                         self.update("ready", "Локальная проверка HA завершена.", directory=result["directory"])
                         return
@@ -289,7 +314,9 @@ class Trial:
                     ["docker", "info", "--format", "{{.OSType}}"],
                     stdout=log, stderr=log, check=True, timeout=20,
                 )
+                self.progress(5, "Распаковываю дистрибутив…")
                 materialize(self.bundle, "aio", tree)
+                self.progress(20, "Настраиваю сервисы…")
                 credentials = configure(tree, HOST, PROFILE)
                 use_portal_certificate(tree, config["tls"])
                 configure_external_aio(tree, PROFILE, config)
@@ -300,25 +327,78 @@ class Trial:
                 images = (sorted((tree / "images").glob("*.tar.gz")) if native_aio(self.bundle)
                           else image_files(self.bundle, model))
                 for index, name in enumerate(images, start=1):
-                    self.update("running", f"Загружаю образы из дистрибутива · {index} из {len(images)}")
+                    self.progress(25 + 40 * (index - 1) // len(images), f"Загружаю образы из дистрибутива · {index} из {len(images)}")
                     subprocess.run(
                         ["docker", "load", "--input", str(tree / name)],
                         stdout=log, stderr=log, check=True, timeout=240,
                     )
-                self.update("running", "Запускаю Compose и жду готовности PAM…")
-                subprocess.run(
-                    ["docker", "compose", "-f", str(tree / "lab.compose.json"), "up", "-d",
-                     "--pull", "never", "--no-build"],
-                    stdout=log, stderr=log, check=True, timeout=1200,
-                )
+                self.compose_up(tree, log)
             self.confirm_ready(tree / "lab.compose.json", credentials, storage, config)
         except (OSError, EOFError, ValueError, KeyError, zipfile.BadZipFile,
                 subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             detail = str(error) if isinstance(error, ValueError) else "Подробности записаны в журнал."
             self.update("error", f"Установка остановилась. {detail} {log_path}")
 
+    def compose_up(self, tree, log, retry=False):
+        self.update("running", "Запускаю сервисы Compose…", progress=65, can_continue=True)
+        cmd = ["docker", "compose", "-f", str(tree / "lab.compose.json"), "up", "-d",
+               "--pull", "never", "--no-build"]
+        if retry:
+            cmd.append("--no-recreate")
+        compose_file = tree / "lab.compose.json"
+        total = len(json.loads(compose_file.read_text())["services"])
+        deadline = time.monotonic() + 1200
+        with subprocess.Popen(cmd, stdout=log, stderr=log) as process:
+            try:
+                while process.poll() is None:
+                    try:
+                        process.wait(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() >= deadline:
+                            raise ValueError("Истекло время запуска Compose")
+                        try:
+                            rows = compose_status(compose_file)
+                        except (subprocess.SubprocessError, OSError, ValueError):
+                            continue
+                        started = len({row.get("Service") for row in rows
+                                       if row.get("State") in ("running", "exited")})
+                        self.progress(65 + min(19, 19 * started // total),
+                                      f"Compose · запускались сервисы {started} из {total}")
+                if process.returncode:
+                    raise ValueError(f"Compose завершился с кодом {process.returncode}")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    def retry(self):
+        with self.lock:
+            if self.state["phase"] != "error" or not self.state["can_continue"] or self.maintenance_lock.locked():
+                return False
+            self.state.update(phase="running", progress=65, message="Продолжаю запуск сервисов…")
+        threading.Thread(target=self.continue_local, daemon=True).start()
+        return True
+
+    def continue_local(self):
+        tree = self.root / "deployment"
+        try:
+            with local_lock(self.root):
+                credentials = json.loads((self.root / "credentials.json").read_text())
+                with (self.root / "install.log").open("ab") as log:
+                    self.compose_up(tree, log, retry=True)
+                if self.retry_settings:
+                    payload, storage = self.retry_settings
+                    with configuration(payload, self.root) as config:
+                        self.confirm_ready(tree / "lab.compose.json", credentials, storage, config)
+                    self.retry_settings = None
+                else:
+                    self.confirm_ready(tree / "lab.compose.json", credentials)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            self.update("error", f"Повторный запуск остановился. {error}. Журнал: {self.root / 'install.log'}")
+
     def confirm_ready(self, compose_file, credentials, storage=None, config=None):
+        self.progress(85, "Проверяю сервисы, Vault и коннекторы…")
         wait_for_services(compose_file)
+        self.progress(95, "Проверяю доступность портала…")
         portal = wait_for_portal(self.port)
         def write_vault(payload):
             subprocess.run(
@@ -425,7 +505,7 @@ def handler(trial, token_path, origin, html):
                         with trial.lock:
                             for key in ("portal", "username", "password"):
                                 trial.state.pop(key, None)
-                            trial.state.update(phase="removed", message="Инсталляция удалена.")
+                            trial.state.update(phase="removed", progress=0, can_continue=False, message="Инсталляция удалена.")
                     self.respond_json(HTTPStatus.OK, {"message": "Инсталляция удалена."})
             except (OSError, EOFError, ValueError, TypeError, subprocess.SubprocessError) as error:
                 message = str(error) if isinstance(error, ValueError) else "Проверьте доступ к Docker, SSH и каталогу деплоя"
@@ -436,12 +516,18 @@ def handler(trial, token_path, origin, html):
         def do_POST(self):
             if (
                 not self.check_host()
-                or self.path not in [token_path + op for op in ("start", "plan", "logs", "uninstall")]
+                or self.path not in [token_path + op for op in ("start", "plan", "logs", "uninstall", "retry")]
                 or self.headers.get("Origin") != origin
             ):
                 self.respond(HTTPStatus.FORBIDDEN)
                 return
             try:
+                if self.path == token_path + "retry":
+                    if trial.retry():
+                        self.respond_json(HTTPStatus.ACCEPTED, {})
+                    else:
+                        self.respond_json(HTTPStatus.CONFLICT, {"error": "Повторный запуск сейчас недоступен"})
+                    return
                 if self.path in (token_path + "logs", token_path + "uninstall"):
                     self.maintenance(self.path.rsplit("/", 1)[1])
                     return
@@ -493,7 +579,9 @@ def add_web_options(parser):
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--wizard-port", type=int, default=18765)
     parser.add_argument("--pam-port", type=int, default=8443)
-    parser.add_argument("--resume", type=Path, help="показать уже развернутый локальный стенд")
+    recovery = parser.add_mutually_exclusive_group()
+    recovery.add_argument("--retry-from", type=Path, help="продолжить подготовленный локальный стенд по кнопке")
+    recovery.add_argument("--resume", type=Path, help="показать уже развернутый локальный стенд")
     parser.add_argument("--token-file", type=Path, help="сохранить прежнюю ссылку при перезапуске мастера")
 
 
@@ -503,7 +591,7 @@ def serve(args, parser):
     if args.wizard_port == args.pam_port:
         parser.error("Для мастера и портала нужны разные порты")
     resume = args.resume.resolve(strict=True) if args.resume is not None else None
-    trial = Trial(args.bundle.resolve(strict=True), args.pam_port, resume, args.wizard_port)
+    trial = Trial(args.bundle.resolve(strict=True), args.pam_port, resume, args.wizard_port, retry_from=args.retry_from.resolve(strict=True) if args.retry_from else None)
     html = pkgutil.get_data("demo_aio", "demo/index.html")
     token = args.token_file.read_text().strip() if args.token_file else secrets.token_urlsafe(24)
     if not re.fullmatch(r"[a-zA-Z0-9_-]{32,64}", token):

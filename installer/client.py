@@ -78,6 +78,7 @@ def main():
     add_web_options(web)
     wizard = commands.add_parser("wizard", help="интерактивная установка AIO, HA или локального стенда в терминале")
     wizard.add_argument("bundle", type=Path)
+    wizard.add_argument("--retry-from", type=Path, help="продолжить запуск локального AIO из каталога мастера")
     wizard.add_argument("--mode", choices=(*MODES, "local"))
     wizard.add_argument("--operation", choices=("install", "upgrade"), help=argparse.SUPPRESS)
     wizard.add_argument("--from-version", help=argparse.SUPPRESS)

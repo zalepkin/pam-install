@@ -250,6 +250,16 @@ def collect_target(mode, bundle, check_only):
 
 
 def run_wizard(args, parser):
+    if args.retry_from:
+        if args.mode not in (None, "local") or any((args.plan_only, args.check_only, args.config, args.pam_port,
+                                                   args.from_version, args.operation)):
+            raise ValueError("--retry-from продолжает локальный стенд с его сохранёнными параметрами")
+        trial = Trial(args.bundle.resolve(strict=True), 8443, retry_from=args.retry_from.resolve(strict=True),
+                      on_status=lambda message: print(message, file=sys.stderr))
+        trial.continue_local()
+        if trial.state["phase"] != "ready":
+            raise ValueError(trial.state["message"])
+        return {"portal": trial.state["portal"], "credentials_file": str(trial.root / "credentials.json")}
     release = inspect_bundle(args.bundle)
     operation = args.operation or "install"
     if operation == "install" and args.from_version is not None:
@@ -316,9 +326,12 @@ def review_and_run(args, parser, release, mode, config, custom):
     operation = "Проверить поставку и плейбуки HA без сети" if args.check_only else f"Запустить установку {mode.upper()}"
     if not yes(f"{operation} · {destination}?"):
         return {"release": release["release"], "state": "cancelled", **plan}
-    if mode == "aio":
-        return install_aio(target, config, storage)
-    return install_ha(target, config, storage)
+    def progress(percent, message):
+        print(f"{percent}% · {message}", file=sys.stderr)
+    installer = install_aio if mode == "aio" else install_ha
+    result = installer(target, config, storage, progress)
+    progress(100, "Готово")
+    return result
 
 
 def run_local(args, release, config, plan, custom):

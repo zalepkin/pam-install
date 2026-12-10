@@ -250,6 +250,8 @@
 
     <section class="card" id="job-status" aria-labelledby="status-title">
       <h2 id="status-title">Состояние установки</h2>
+      <div id="job-progress" hidden><label for="percent">Установка <strong id="percent-label">0%</strong></label>
+        <progress style="width:100%" id="percent" max="100" value="0"></progress></div>
       <p id="status" class="muted" role="status" aria-live="polite"></p>
       <div id="result" class="notice" hidden>
         <dl id="credentials" hidden><dt>Логин</dt><dd><code id="login"></code></dd><dt>Пароль</dt><dd><code id="password"></code></dd></dl>
@@ -283,6 +285,8 @@
     const targets = [...form.querySelectorAll("[data-target]")];
     const labels = {postgresql: "PostgreSQL", kafka: "Kafka", storage: "Хранилище сессий", tls: "Сертификат портала", load_balancer: "Балансировщик"};
     let phase = "loading";
+    let canContinue = false;
+    let lastDirectory;
     let lastPlan = null;
     let busy = false;
     let generation = 0;
@@ -315,7 +319,7 @@
       form.elements.site.required = !checkOnly();
       form.elements.output.placeholder = checkOnly() ? "./pam-ha-check" : "./pam-ha";
       byId("bundled-storage").textContent = topology.value === "ha" ? "NFS из поставки" : "MinIO из поставки";
-      start.textContent = checkOnly() ? "Проверить плейбуки HA" : topology.value === "ha" ? "Установить HA" : "Установить AIO";
+      start.textContent = phase === "error" && canContinue ? "Продолжить запуск стенда" : checkOnly() ? "Проверить плейбуки HA" : topology.value === "ha" ? "Установить HA" : "Установить AIO";
       if (phase === "idle") {
         byId("status").textContent = checkOnly() ? "Дистрибутив готов к локальной проверке." : "Дистрибутив готов к установке.";
       }
@@ -342,8 +346,9 @@
       byId("uninstall").disabled = busy || phase === "loading" || phase === "running";
       review.disabled = busy || phase === "running" || phase === "loading";
       start.hidden = phase === "ready";
+      form.noValidate = canContinue;
       const needsPlan = form.elements.flow.value !== "auto";
-      start.disabled = busy || phase !== "idle" || needsPlan && (!lastPlan || lastPlan.activation_pending.length > 0);
+      start.disabled = busy || !["idle", "removed", "error"].includes(phase) || !canContinue && needsPlan && (!lastPlan || lastPlan.activation_pending.length > 0);
       if (needsPlan && !lastPlan && !busy && phase === "idle") {
         start.title = "Сначала проверьте параметры";
       } else {
@@ -459,7 +464,7 @@
         "#custom input, #custom select, #custom textarea, #config-file input"
       );
       for (const control of controls) {
-        if (control.willValidate && !control.reportValidity()) return;
+        if (action !== "retry" && control.willValidate && !control.reportValidity()) return;
       }
       const current = generation;
       busy = true;
@@ -469,7 +474,7 @@
       try {
         let body;
         try {
-          body = await payload(action);
+          body = action === "retry" ? {} : await payload(action);
         } catch (error) {
           feedback.textContent = error.message || "Не удалось прочитать файл.";
           feedback.classList.add("error");
@@ -514,7 +519,12 @@
         if (!response.ok) throw new Error();
         const state = await response.json();
         phase = state.phase;
-        if (!byId("manage-dir").value) byId("manage-dir").value = state.local_directory || "";
+        canContinue = phase === "error" && state.can_continue;
+        byId("job-progress").hidden = phase === "idle" || phase === "removed";
+        byId("percent").value = state.progress;
+        byId("percent-label").textContent = state.progress + "%";
+        if (!byId("manage-dir").value || byId("manage-dir").value === lastDirectory) byId("manage-dir").value = state.local_directory || "";
+        lastDirectory = state.local_directory;
         if (phase === "removed") byId("result").hidden = true;
         const ha = topology.querySelector('option[value="ha"]');
         ha.hidden = ha.disabled = !state.modes.includes("ha");
@@ -594,7 +604,7 @@
     review.addEventListener("click", () => post("plan"));
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (!start.disabled && !start.hidden) post("start");
+      if (!start.disabled && !start.hidden) post(canContinue ? "retry" : "start");
     });
     sync();
     refresh();
