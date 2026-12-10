@@ -11,6 +11,7 @@ from config_storage import storage_options
 from demo_aio import Trial
 from ha import install_ha, validate_ha_target
 from install_config import port, read_install_config, upgrade_plan, validate_install_config, wizard_plan
+from local_aio import free_local_port
 from payload import inspect_bundle
 from preflight import validate_host_options
 
@@ -335,7 +336,9 @@ def review_and_run(args, parser, release, mode, config, custom):
 
 
 def run_local(args, release, config, plan, custom):
-    pam_port = number("HTTPS-порт портала", 8443) if args.pam_port is None else port(args.pam_port, "Порт портала")
+    default_port = free_local_port(8443) if args.pam_port is None else args.pam_port
+    pam_port = number("HTTPS-порт портала", default_port) if args.pam_port is None else port(args.pam_port, "Порт портала")
+    pam_port = free_local_port(pam_port, exact=True)
     storage = choose_storage(custom)
     if not yes(f"Запустить локальный стенд AIO · порт {pam_port}?"):
         return {"release": release["release"], "state": "cancelled", **plan}
@@ -343,10 +346,14 @@ def run_local(args, release, config, plan, custom):
     print(f"Каталог для сбора логов и удаления: {trial.root / 'deployment'}", file=sys.stderr)
     trial.install(config, storage)
     if trial.state["phase"] != "ready":
+        print("Для новой установки запустите wizard ещё раз.", file=sys.stderr)
+        if trial.state["can_continue"]:
+            print(f"Для продолжения добавьте --retry-from {trial.root}", file=sys.stderr)
         raise ValueError(trial.state["message"])
     return {
         "release": release["release"],
         "state": "ready",
+        "worker_ports": trial.state.get("worker_ports"),
         "portal": trial.state["portal"],
         "credentials_file": str(trial.root / "credentials.json"),
         **{key: trial.state[key] for key in ("configuration_file", "vault_configuration", "configuration_warnings")

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Prepare a loopback-only AIO lab from the PAM 2.7.2 Compose model."""
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 
 PROJECT = "pam-aio-local"
@@ -21,6 +23,24 @@ def write_private_json(path, value):
         os.fchmod(output.fileno(), 0o600)
         json.dump(value, output, ensure_ascii=False, indent=2)
         output.write("\n")
+
+
+def free_local_port(preferred, *, exact=False, reserved=()):
+    with socket.socket() as listener:
+        if preferred not in reserved:
+            try:
+                listener.bind(("127.0.0.1", preferred))
+                return preferred
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+                if exact:
+                    raise ValueError(f"Порт {preferred} занят. Укажите свободный порт или оставьте поле пустым.") from error
+        listener.bind(("127.0.0.1", 0))
+        candidate = listener.getsockname()[1]
+        if candidate in reserved:
+            return free_local_port(preferred, reserved=reserved)
+        return candidate
 
 
 def prepare(root, port, project=PROJECT, compose=None):
@@ -49,6 +69,8 @@ def prepare(root, port, project=PROJECT, compose=None):
     }
     for name in compose["volumes"]:
         compose["volumes"][name] = {"name": f"{project}_{name}"}
+    published_ports = {port}
+    worker_ports = {}
     for name, service in services.items():
         service.pop("ports", None)
         service["platform"] = "linux/amd64"
@@ -61,6 +83,8 @@ def prepare(root, port, project=PROJECT, compose=None):
         if name == "worker-ssh":
             # The stock host-mode worker resolves Control through the host's loopback.
             service.pop("extra_hosts", None)
+        if name == "minio" and any("--certs-dir=" in arg for arg in service.get("command", [])):
+            service.setdefault("depends_on", {})["terraform-certs"] = {"condition": "service_completed_successfully"}
         if name == "traefik":
             service.pop("network_mode", None)
             service.pop("labels", None)
@@ -77,8 +101,11 @@ def prepare(root, port, project=PROJECT, compose=None):
                 "terraform-certs": {"condition": "service_completed_successfully"}
             }
             for entrypoint, (_, target_port) in tcp_ports.items():
+                published = free_local_port(target_port, reserved=published_ports)
+                published_ports.add(published)
+                worker_ports[entrypoint] = published
                 service["ports"].append(
-                    {"host_ip": "127.0.0.1", "target": target_port, "published": str(target_port)}
+                    {"host_ip": "127.0.0.1", "target": target_port, "published": str(published)}
                 )
                 service["command"].append(f"--entryPoints.{entrypoint}.address=:{target_port}")
         if service.get("network_mode") or service.get("privileged") or service.get("devices"):
@@ -137,6 +164,7 @@ def prepare(root, port, project=PROJECT, compose=None):
     # Traefik's file provider discovers YAML files. JSON is a valid YAML document.
     write_private_json(root / "volumes/traefik/etc/traefik/dynamic/010-local.yml", dynamic)
     write_private_json(root / "lab.compose.json", compose)
+    return worker_ports
 
 
 def main():

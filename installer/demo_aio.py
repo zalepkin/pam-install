@@ -26,7 +26,7 @@ from config_storage import save_configuration, storage_options
 from external_aio import configure_external_aio
 from ha import install_ha, validate_ha_target
 from install_config import config_template, port, require_text, upgrade_plan, use_portal_certificate, wizard_plan
-from local_aio import HOST, prepare, write_private_json
+from local_aio import HOST, free_local_port, prepare, write_private_json
 from maintenance import local_lock, maintain, target_name
 from payload import inspect_bundle, load_manifest, materialize, native_aio
 from preflight import validate_host_target
@@ -45,6 +45,7 @@ def deployment_target(topology, check_only, values, trial):
         target.port = port(values.get("port", trial.port), "Порт портала")
         if target.port == trial.wizard_port:
             raise ValueError("Для мастера и портала нужны разные порты")
+        target.port = free_local_port(target.port, exact="port" in values)
         return target
 
     def field(name):
@@ -246,11 +247,12 @@ class Trial:
 
     def start(self, topology, target, payload, storage):
         with self.lock:
-            if self.state["phase"] not in ("idle", "removed", "error") or self.maintenance_lock.locked() or self.state["can_continue"]:
+            if self.state["phase"] not in ("idle", "removed", "error") or self.maintenance_lock.locked():
                 return False
             if self.state["phase"] != "idle":
+                self.state["previous_directory"] = self.installed_target
                 self.retry_settings = None
-                for key in ("credentials_file", "directory", "configuration_file", "vault_configuration", "configuration_warnings"):
+                for key in ("credentials_file", "directory", "configuration_file", "vault_configuration", "configuration_warnings", "worker_ports"):
                     self.state.pop(key, None)
                 self.root = Path(tempfile.mkdtemp(prefix="pam-aio-demo-", dir=self.root.parent))
                 self.project = f"pam-aio-demo-{secrets.token_hex(4)}"
@@ -259,7 +261,7 @@ class Trial:
                 self.installed_target = self.state["local_directory"]
             elif topology == "aio":
                 self.installed_target = target_name(target)
-            self.state.update(phase="running", progress=1, message="Проверяю площадку и готовлю дистрибутив…")
+            self.state.update(phase="running", can_continue=False, progress=1, message="Проверяю площадку и готовлю дистрибутив…")
         threading.Thread(target=self.run, args=(topology, target, payload, storage), daemon=True).start()
         return True
 
@@ -271,6 +273,7 @@ class Trial:
                     raise ValueError(". ".join(pending))
                 if topology == "local":
                     self.port = target.port
+                    self.update("running", f"Готовлю стенд на HTTPS-порту {self.port}…", pam_port=self.port)
                     self.install(config, storage)
                     if self.state["phase"] == "error" and self.state["can_continue"] and (storage.directory or storage.vault):
                         self.retry_settings = (payload.copy(), storage)
@@ -323,7 +326,8 @@ class Trial:
                 store_credentials(self.root / "credentials.json", credentials)
                 model = stock_config(tree, self.project, log)
                 write_private_json(tree / "stock.local.json", model)
-                prepare(tree, self.port, self.project)
+                worker_ports = prepare(tree, self.port, self.project)
+                self.update("running", "Подготовлены порты стенда", worker_ports=worker_ports)
                 images = (sorted((tree / "images").glob("*.tar.gz")) if native_aio(self.bundle)
                           else image_files(self.bundle, model))
                 for index, name in enumerate(images, start=1):

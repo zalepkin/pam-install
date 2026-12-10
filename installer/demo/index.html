@@ -233,6 +233,7 @@
         <div class="actions">
           <button id="review" class="secondary" type="button">Проверить параметры</button>
           <button id="start" type="submit" disabled>Установить AIO</button>
+          <button id="retry" class="secondary" type="button" hidden>Продолжить</button>
         </div>
         <p id="feedback" class="status" role="status" hidden></p>
       </form>
@@ -253,8 +254,10 @@
       <div id="job-progress" hidden><label for="percent">Установка <strong id="percent-label">0%</strong></label>
         <progress style="width:100%" id="percent" max="100" value="0"></progress></div>
       <p id="status" class="muted" role="status" aria-live="polite"></p>
+      <p class="muted" id="previous-install" hidden></p>
       <div id="result" class="notice" hidden>
         <dl id="credentials" hidden><dt>Логин</dt><dd><code id="login"></code></dd><dt>Пароль</dt><dd><code id="password"></code></dd></dl>
+        <p id="worker-ports" hidden></p>
         <p id="result-path" hidden></p>
         <p id="configuration-result" hidden></p>
         <ul id="configuration-warnings" class="alert" hidden></ul>
@@ -319,7 +322,7 @@
       form.elements.site.required = !checkOnly();
       form.elements.output.placeholder = checkOnly() ? "./pam-ha-check" : "./pam-ha";
       byId("bundled-storage").textContent = topology.value === "ha" ? "NFS из поставки" : "MinIO из поставки";
-      start.textContent = phase === "error" && canContinue ? "Продолжить запуск стенда" : checkOnly() ? "Проверить плейбуки HA" : topology.value === "ha" ? "Установить HA" : "Установить AIO";
+      start.textContent = phase === "error" ? "Начать установку заново" : checkOnly() ? "Проверить плейбуки HA" : topology.value === "ha" ? "Установить HA" : "Установить AIO";
       if (phase === "idle") {
         byId("status").textContent = checkOnly() ? "Дистрибутив готов к локальной проверке." : "Дистрибутив готов к установке.";
       }
@@ -346,9 +349,10 @@
       byId("uninstall").disabled = busy || phase === "loading" || phase === "running";
       review.disabled = busy || phase === "running" || phase === "loading";
       start.hidden = phase === "ready";
-      form.noValidate = canContinue;
+      byId("retry").hidden = !canContinue || topology.value !== "local";
+      byId("retry").disabled = busy;
       const needsPlan = form.elements.flow.value !== "auto";
-      start.disabled = busy || !["idle", "removed", "error"].includes(phase) || !canContinue && needsPlan && (!lastPlan || lastPlan.activation_pending.length > 0);
+      start.disabled = busy || !["idle", "removed", "error"].includes(phase) || needsPlan && (!lastPlan || lastPlan.activation_pending.length > 0);
       if (needsPlan && !lastPlan && !busy && phase === "idle") {
         start.title = "Сначала проверьте параметры";
       } else {
@@ -525,6 +529,8 @@
         byId("percent-label").textContent = state.progress + "%";
         if (!byId("manage-dir").value || byId("manage-dir").value === lastDirectory) byId("manage-dir").value = state.local_directory || "";
         lastDirectory = state.local_directory;
+        byId("previous-install").hidden = !state.previous_directory;
+        byId("previous-install").textContent = state.previous_directory ? "Каталог предыдущего стенда: " + state.previous_directory : "";
         if (phase === "removed") byId("result").hidden = true;
         const ha = topology.querySelector('option[value="ha"]');
         ha.hidden = ha.disabled = !state.modes.includes("ha");
@@ -540,6 +546,8 @@
           const portal = byId("portal");
           portal.hidden = !state.portal;
           if (state.portal) portal.href = state.portal;
+          byId("worker-ports").hidden = !state.worker_ports;
+          if (state.worker_ports) byId("worker-ports").textContent = "Порты воркеров на localhost — SSH " + state.worker_ports.ssh + ", RDP " + state.worker_ports.rdp;
           const path = byId("result-path");
           path.hidden = !(state.credentials_file || state.directory);
           if (state.credentials_file) path.textContent = "Файл с учётными данными: " + state.credentials_file;
@@ -601,10 +609,11 @@
     }
     byId("logs").onclick = () => manage("logs");
     byId("uninstall").onclick = () => manage("uninstall");
+    byId("retry").onclick = () => post("retry");
     review.addEventListener("click", () => post("plan"));
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (!start.disabled && !start.hidden) post(canContinue ? "retry" : "start");
+      if (!start.disabled && !start.hidden) post("start");
     });
     sync();
     refresh();
