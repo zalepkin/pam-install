@@ -266,7 +266,7 @@ def run_wizard(args, parser):
     if operation == "install" and args.from_version is not None:
         raise ValueError("--from-version используется с --operation upgrade")
     options = (
-        ("aio", "AIO на Linux-ВМ по SSH"), ("ha", "HA по inventory"), ("local", "AIO на локальном Docker Desktop"),
+        ("aio", "AIO на Linux-ВМ по SSH"), ("ha", "HA по inventory (экспериментально)"), ("local", "AIO на локальном Docker Desktop"),
     )
     mode = args.mode or choose("Топология", tuple(item for item in options
                    if item[0] == "local" or item[0] in release["modes"]))
