@@ -21,6 +21,7 @@ from urllib.error import URLError
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 import zipfile
 
+from catalog import catalog_dir, catalog_page, discover, variants
 from aio import CONNECT_PROBE, VAULT_COMPOSE_RUN, configure, install_aio, store_credentials, validate_portal_domain
 from config_storage import save_configuration, storage_options
 from external_aio import configure_external_aio
@@ -42,7 +43,7 @@ TOPOLOGIES = ("local", "aio", "ha")
 def deployment_target(topology, check_only, values, trial, config=None):
     if not isinstance(values, dict):
         raise ValueError("Укажите параметры площадки")
-    target = SimpleNamespace(bundle=trial.bundle, check_only=check_only)
+    target = SimpleNamespace(bundle=trial.bundle, check_only=check_only, companion=getattr(trial, "companion", None))
     if topology == "local":
         target.port = port(values.get("port", trial.port), "Порт портала")
         if target.port == trial.wizard_port:
@@ -202,7 +203,7 @@ def wait_for_services(compose_file):
 
 
 class Trial:
-    def __init__(self, bundle, port, resume=None, wizard_port=None, on_status=None, retry_from=None):
+    def __init__(self, bundle, port, resume=None, wizard_port=None, on_status=None, retry_from=None, summary=None):
         self.bundle = bundle
         self.port = port
         self.wizard_port = wizard_port
@@ -211,7 +212,7 @@ class Trial:
         self.project = f"pam-aio-demo-{secrets.token_hex(4)}"
         scratch = "/private/tmp" if sys.platform == "darwin" else None
         self.root = resume or retry_from or Path(tempfile.mkdtemp(prefix="pam-aio-demo-", dir=scratch))
-        summary = inspect_bundle(bundle)
+        summary = summary or inspect_bundle(bundle)
         self.state = {
             "release": summary["release"],
             "modes": list(summary["modes"]),
@@ -433,6 +434,8 @@ class Trial:
 
 def handler(trial, token_path, origin, html):
     class Handler(BaseHTTPRequestHandler):
+        context = (trial, token_path)
+
         def log_message(self, _format, *args):
             pass
 
@@ -463,6 +466,7 @@ def handler(trial, token_path, origin, html):
             return json.loads(self.rfile.read(length)) if length else {}
 
         def do_GET(self):
+            trial, token_path = self.context
             if not self.check_host():
                 self.respond(HTTPStatus.NOT_FOUND)
             elif self.path == token_path:
@@ -478,6 +482,7 @@ def handler(trial, token_path, origin, html):
                 self.respond(HTTPStatus.NOT_FOUND)
 
         def maintenance(self, action):
+            trial, token_path = self.context
             if not trial.maintenance_lock.acquire(blocking=False):
                 self.respond_json(HTTPStatus.CONFLICT, {"error": "Уже выполняется операция обслуживания"})
                 return
@@ -529,6 +534,7 @@ def handler(trial, token_path, origin, html):
                 trial.maintenance_lock.release()
 
         def do_POST(self):
+            trial, token_path = self.context
             if (
                 not self.check_host()
                 or self.path not in [token_path + op for op in ("start", "plan", "logs", "uninstall", "retry")]
@@ -558,6 +564,8 @@ def handler(trial, token_path, origin, html):
                     raise ValueError("Выберите режим установки")
                 if ("aio" if topology == "local" else topology) not in trial.state["modes"]:
                     raise ValueError(f"В дистрибутиве отсутствует режим {topology.upper()}")
+                if trial.state.get("selected_mode", topology) != topology:
+                    raise ValueError("Выберите вариант установки в каталоге поставок")
                 if operation == "upgrade":
                     installed_release = request.pop("installed_release", None)
                     if check_only or values or storage_values or set(request) - {"config_path"}:
@@ -590,8 +598,62 @@ def handler(trial, token_path, origin, html):
     return Handler
 
 
+def catalog_handler(directory, args, token_path, origin, html):
+    kits, notes = discover(directory)
+    landing = catalog_page(kits, notes)
+    routes = {f"{token_path}{kit.key}/{mode}/": (kit, mode)
+              for kit in kits if not kit.problem for mode in variants(kit)}
+    sessions = {}
+    lock = threading.Lock()
+
+    class CatalogHandler(handler(None, token_path, origin, html)):
+        def route(self, create=False):
+            if not self.check_host():
+                self.respond(HTTPStatus.NOT_FOUND)
+                return False
+            base = self.path if self.path.endswith("/") else self.path.rsplit("/", 1)[0] + "/"
+            if base not in routes:
+                self.respond(HTTPStatus.NOT_FOUND)
+                return False
+            with lock:
+                if base not in sessions and create and self.path == base:
+                    kit, mode = routes[base]
+                    try:
+                        summary = kit.verify()
+                        trial = Trial(kit.archive, args.pam_port, wizard_port=args.wizard_port, summary=summary)
+                    except (ValueError, KeyError, TypeError, OSError, EOFError, zipfile.BadZipFile) as error:
+                        self.respond(HTTPStatus.BAD_REQUEST, f"Не удалось открыть комплект: {error}".encode())
+                        return False
+                    trial.companion = kit.companion
+                    trial.state.update(selected_mode=mode, modes=[kit.mode])
+                    sessions[base] = trial
+                if base not in sessions:
+                    self.respond(HTTPStatus.NOT_FOUND)
+                    return False
+                self.context = sessions[base], base
+            return True
+
+        def do_GET(self):
+            if self.path == token_path and self.check_host():
+                if len(routes) == 1 and len(kits) == 1 and not notes:
+                    self.send_response(HTTPStatus.FOUND)
+                    self.send_header("Location", next(iter(routes)))
+                    self.end_headers()
+                else:
+                    self.respond(HTTPStatus.OK, landing, "text/html; charset=utf-8")
+            elif self.route(create=True):
+                super().do_GET()
+
+        def do_POST(self):
+            if self.route():
+                super().do_POST()
+
+    return CatalogHandler
+
+
 def add_web_options(parser):
-    parser.add_argument("bundle", type=Path)
+    parser.add_argument("bundle", type=Path, nargs="?", help="архив PAM; без архива открывается каталог поставок")
+    parser.add_argument("--dist-dir", type=Path, help="каталог дистрибутивов (по умолчанию рядом с инсталлятором)")
     parser.add_argument("--wizard-port", type=int, default=18765)
     parser.add_argument("--pam-port", type=int, default=8443)
     recovery = parser.add_mutually_exclusive_group()
@@ -606,18 +668,23 @@ def serve(args, parser):
     if args.wizard_port == args.pam_port:
         parser.error("Для мастера и портала нужны разные порты")
     resume = args.resume.resolve(strict=True) if args.resume is not None else None
-    trial = Trial(args.bundle.resolve(strict=True), args.pam_port, resume, args.wizard_port, retry_from=args.retry_from.resolve(strict=True) if args.retry_from else None)
     html = pkgutil.get_data("demo_aio", "demo/index.html")
     token = args.token_file.read_text().strip() if args.token_file else secrets.token_urlsafe(24)
     if not re.fullmatch(r"[a-zA-Z0-9_-]{32,64}", token):
         parser.error("Некорректный токен локального мастера")
     token_path = f"/{token}/"
     origin = f"http://127.0.0.1:{args.wizard_port}"
-    with ThreadingHTTPServer(
-        ("127.0.0.1", args.wizard_port), handler(trial, token_path, origin, html)
-    ) as server:
+    if args.bundle:
+        trial = Trial(args.bundle.resolve(strict=True), args.pam_port, resume, args.wizard_port, retry_from=args.retry_from.resolve(strict=True) if args.retry_from else None)
+        request_handler = handler(trial, token_path, origin, html)
+    else:
+        if resume or args.retry_from:
+            parser.error("Для продолжения укажите архив исходной установки")
+        request_handler = catalog_handler(catalog_dir(args.dist_dir), args, token_path, origin, html)
+    with ThreadingHTTPServer(("127.0.0.1", args.wizard_port), request_handler) as server:
         print(origin + token_path, flush=True)
-        print(f"Данные стенда: {trial.root}", flush=True)
+        if args.bundle:
+            print(f"Данные стенда: {trial.root}", flush=True)
         server.serve_forever()
 
 

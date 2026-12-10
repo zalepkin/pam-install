@@ -75,9 +75,11 @@ def check_target(args):
         raise ValueError("Для размещения нужен новый каталог, отдельный от корня файловой системы")
     args.directory = directory.as_posix()
     args.role = "aio-main" if args.mode == "aio" else "ha-controller"
-    issues = check_facts(probe(args), args.role)
+    facts = probe(args)
+    issues = check_facts(facts, args.role)
     if issues:
         raise ValueError("Проверка ВМ: " + ". ".join(issues))
+    return facts
 
 
 def stage_bundle(args):

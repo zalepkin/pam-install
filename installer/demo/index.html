@@ -69,8 +69,8 @@
     .section-toggle::before { content: "▸"; color: var(--section-accent); }
     .section-toggle[aria-expanded="true"]::before { content: "▾"; }
     .section-choice { margin-left: auto; font-size: .82rem; font-weight: 500; color: #c5d6e8; overflow-wrap: anywhere; }
-    #target-ha.folded .section-toggle { display: grid; grid-template-columns: auto minmax(0, 1fr); }
-    #target-ha.folded .section-choice { grid-column: 2; margin-left: 0; white-space: pre-line; line-height: 1.55; }
+    :is(#target-ha,#target-aio,#target-local).folded .section-toggle { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+    :is(#target-ha,#target-aio,#target-local).folded .section-choice { grid-column: 2; margin-left: 0; white-space: pre-line; line-height: 1.55; }
     #setup .folded { padding-bottom: 0; display: flow-root; }
     #setup .folded > legend { position: static; margin-bottom: 0; border-bottom: 0; }
     #ha-infra { display: grid; gap: 12px; }
@@ -123,6 +123,7 @@
 <body>
   <main>
     <header>
+      <a id="catalog-back" href="../../" hidden>← Выбрать другую поставку</a>
       <h1>Установка PAM</h1>
       <p class="muted">Полный профиль · <span id="version">загрузка…</span></p>
     </header>
@@ -136,6 +137,7 @@
             <option value="ha">HA · кластер (экспериментально)</option>
           </select>
         </label>
+        <p id="selected-installation" class="muted" hidden></p>
         <div class="choices">
           <label class="choice"><input type="radio" name="flow" value="auto" checked>
             <div><strong>Установить автоматически</strong><span>PostgreSQL, Kafka и хранилище из поставки. Сертификат создаст установщик.</span></div>
@@ -250,7 +252,7 @@
         </div>
 
         <fieldset id="target-aio" data-target hidden disabled>
-          <legend>Целевая ВМ</legend>
+          <legend>Площадка AIO</legend>
           <div class="fields">
             <label class="field">DNS-имя портала<input name="domain" placeholder="pam.example.org" required></label>
             <label class="field">Адрес ВМ<input name="host" required></label>
@@ -399,11 +401,11 @@
       fold(Boolean(card.dataset.section));
       toggle.addEventListener("click", () => {
         fold(!body.hidden);
-        if (card.id === "target-ha") sync();
+        if (card.hasAttribute("data-target")) sync();
       });
       card.addEventListener("invalid", () => {
         fold(false);
-        if (card.id === "target-ha") sync();
+        if (card.hasAttribute("data-target")) sync();
       }, true);
     }
 
@@ -495,7 +497,15 @@
           ].join("\n") : domain || "";
         }
         if (card.id === "target-ssh") choice = form.elements.authentication.selectedOptions[0].textContent;
-        if (card.id === "target-aio") choice = form.elements.host.value;
+        if (card.id === "target-aio") {
+          const field = name => card.querySelector(`[name="${name}"]`).value.trim();
+          choice = card.classList.contains("folded") ? [
+            "Домен: " + (field("domain") || "не указан"),
+            "ВМ: " + (field("host") || "не указана"),
+            "Порт SSH: " + (field("port") || "не указан"),
+            "Каталог PAM: " + (field("directory") || "не указан"),
+          ].join("\n") : field("domain");
+        }
         if (card.id === "target-local") choice = "HTTPS " + (card.querySelector("input").value || card.querySelector("input").placeholder);
         if (card.id === "configuration-storage") choice = [form.elements["save-local"].checked && "На диск", form.elements["save-vault"].checked && "Vault"].filter(Boolean).join(" · ");
         card.querySelector(".section-choice").textContent = choice;
@@ -754,6 +764,14 @@
         }
         for (const option of topology.options) {
           option.hidden = option.disabled = !state.modes.includes(option.value === "local" ? "aio" : option.value);
+        }
+        if (state.selected_mode) {
+          topology.value = state.selected_mode;
+          topology.disabled = true;
+          topology.closest("label").hidden = true;
+          byId("selected-installation").hidden = false;
+          byId("selected-installation").textContent = topology.selectedOptions[0].textContent;
+          byId("catalog-back").hidden = false;
         }
         if (topology.selectedOptions[0]?.disabled) topology.value = state.modes[0];
         byId("version").textContent = state.release;

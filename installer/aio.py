@@ -281,6 +281,10 @@ def configure_aio_28(tree):
     shutil.copyfile(migrations / "2.8" / role_sql, migrations / "002-role_id_to_keycloak_id.sql")
     overlay = tree / "compose/overlays/all.compose.yml"
     text = overlay.read_text()
+    # MinIO selects HTTP at startup if Terraform has not written its keypair yet.
+    if "  minio:\n" not in text:
+        text = text.replace("services:\n", "services:\n  minio:\n    depends_on:\n"
+                            "      terraform-certs:\n        condition: service_completed_successfully\n", 1)
     for service, dependency in (("postgersql-insert-query-pam", "terraform-web-auth"),
                                 ("control", "postgersql-insert-query-pam")):
         marker = f"  {service}:\n    depends_on:\n"
@@ -354,13 +358,15 @@ def install_aio_session(args, parameters, storage, progress):
     if balance["source"] == "existing" and parameters["tls"]["source"] == "generated":
         balance_ca = "/bpam/volumes/certs/ca.pem"
     progress(5, "Проверяю ВМ и дистрибутив…")
-    check_target(args)
+    facts = check_target(args)
     size = inspect_bundle(args.bundle)["modes"]["aio"]["bytes"]
     with tempfile.TemporaryDirectory(prefix="pam-install-aio-") as directory:
         tree = Path(directory) / "deployment"
         progress(15, "Распаковываю дистрибутив…")
         result = materialize(args.bundle, "aio", tree)
         stock = native_archive(args.bundle) and parameters == read_install_config()
+        if stock and facts.get("jq") != "yes" and re.search(r"\bjq\s", (tree / "Makefile").read_text()):
+            raise ValueError("Штатному Makefile нужен jq на ВМ. Установите пакет jq и повторите запуск.")
         credentials = configure(tree, args.domain, args.profile, stock=stock)
         use_portal_certificate(tree, parameters["tls"])
         if "ca_certificate" in balance:

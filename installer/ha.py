@@ -18,6 +18,7 @@ import zipfile
 from config_storage import VAULT_KEY, VAULT_MOUNT, save_configuration
 from external_ha import POSTGRES_IMAGE, S3_IMAGE, configure_external_ha
 from external_services import existing
+from ubuntu_ha import configure_ubuntu
 from ha_site import FIELDS, site_model, write_site
 from install_config import read_install_config, wizard_plan
 from audit import image_metadata
@@ -70,12 +71,12 @@ PREREQUISITES = """
 """
 
 POSTGRES_PREREQUISITES = """
-- name: Prepare a dedicated Astra PostgreSQL host
+- name: Prepare a dedicated PostgreSQL host
   hosts: pam_postgresql
   become: true
   tasks:
     - name: Configure creation of the PAM cluster by pg-single
-      when: ansible_os_family == 'Astra Linux'
+      when: ansible_os_family == 'Astra Linux' or (ansible_distribution == 'Ubuntu' and ansible_distribution_version == '26.04')
       block:
         - name: Install PostgreSQL cluster management
           ansible.builtin.apt:
@@ -127,7 +128,7 @@ def copy_site(tree, source):
     return environment
 
 
-def native_images(bundle, tree, release, shared):
+def native_images(bundle, tree, release, shared, companion=None):
     def tags(path):
         with path.open("rb") as source:
             return [tag for item in image_metadata(source) if item["platform"] == "linux/amd64"
@@ -139,7 +140,7 @@ def native_images(bundle, tree, release, shared):
             images[tag] = str(path.relative_to(tree))
     missing = {f"images/{tag.split('/')[-1].replace(':', '_')}.tar.gz": tag for tag in shared if tag not in images}
     if missing:
-        companions = sorted(bundle.parent.glob(f"bz-pam-{release}.*-aio.tar.gz"))
+        companions = [companion] if companion else sorted(bundle.parent.glob(f"bz-pam-{release}.*-aio.tar.gz"))
         if len(companions) != 1:
             raise ValueError(f"Рядом с архивом HA нужен один штатный архив AIO {release} для образов " +
                              ", ".join(missing.values()))
@@ -162,7 +163,7 @@ def native_images(bundle, tree, release, shared):
     return images
 
 
-def image_plan(bundle, tree, config):
+def image_plan(bundle, tree, config, companion=None):
     launch = (tree / "pam-deploy.sh").read_text()
     image = re.search(r"^DEPLOER_VERSION=(deploer:[\w.-]+)$", launch, re.M)
     settings = (tree / "hosts/site/inventory/group_vars/all/00-all.yml").read_text()
@@ -175,7 +176,7 @@ def image_plan(bundle, tree, config):
     if image is None:
         raise ValueError("В дистрибутиве отсутствует версия HA-деплоера")
     if native_archive(bundle):
-        images = native_images(bundle, tree, image[1].split(":")[1], shared)
+        images = native_images(bundle, tree, image[1].split(":")[1], shared, companion)
     else:
         with zipfile.ZipFile(bundle) as archive:
             manifest = load_manifest(archive)
@@ -289,10 +290,6 @@ def check_node(address, node_port, groups, args, log):
     problems = check_facts(facts, "ha-infra")
     if problems:
         raise ValueError(f"{address}: " + ". ".join(problems))
-    system = facts.get("id", "")
-    if not ((system == "astra" and facts.get("version_id", "").startswith("1.8"))
-            or system in ("altlinux", "alt", "altsp")):
-        raise ValueError(f"{address}: пакет HA содержит системные роли для Astra 1.8 и ALT")
     if app:
         clean_host = (
             "set -eu; test -d /run/systemd/system; "
@@ -486,6 +483,8 @@ def install_ha(args, config=None, storage=None, progress=lambda percent, message
         template = tree / "hosts/example/inventory/group_vars/all/01_sensetive.yml"
         if (settings / template.name).read_bytes() == template.read_bytes():
             raise ValueError("В настройках площадки остались штатные примеры секретов")
+    if result["release"] == "2.7.2":
+        configure_ubuntu(tree)
     environment = copy_site(tree, args.site.resolve(strict=True) if args.site else None)
     if model:
         write_site(environment, model)
@@ -510,7 +509,7 @@ def install_ha(args, config=None, storage=None, progress=lambda percent, message
         skip.add("load-balancer")
     steps.extend(step for step in STEPS if step[0] not in skip)
     progress(30, "Проверяю состав поставки HA…")
-    deployer, controller, images, aliases = image_plan(args.bundle, tree, config)
+    deployer, controller, images, aliases = image_plan(args.bundle, tree, config, getattr(args, "companion", None))
     result.update(directory=str(tree), image_count=len(images), aliases=aliases, checks_only=args.check_only,
                   parameters_to_connect=custom)
     fd = os.open(tree / "install-ha.log", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)

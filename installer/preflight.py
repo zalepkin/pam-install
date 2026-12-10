@@ -72,6 +72,7 @@ fi
 
 case "$role" in
     aio-main|aio-workers)
+        if command -v jq >/dev/null 2>&1; then echo jq=yes; else echo jq=no; fi
         make_version=$(make --version 2>/dev/null | awk '/^GNU Make / {print $3}')
         printf 'make=%s\n' "$make_version"
         ;;
@@ -113,7 +114,7 @@ def parse_facts(output):
     facts = {}
     keys = {
         "system", "machine", "id", "version_id", "docker", "compose", "make",
-        "python", "become", "path_directory", "path_writable",
+        "jq", "python", "become", "path_directory", "path_writable",
         "available_kib", "filesystem", "probe_complete",
     }
     for line in output.splitlines():
@@ -152,6 +153,11 @@ def check_facts(facts, role):
         if not available.isdecimal() or int(available) < 20 * GIB_KIB:
             issues.append("Штатная AIO-проверка требует 20 ГиБ в каталоге деплоя")
     elif role != "ha-controller":
+        system = facts.get("id", "")
+        release = facts.get("version_id", "")
+        if not (system in ("altlinux", "alt", "altsp") or (system == "astra" and release.startswith("1.8"))
+                or (system == "ubuntu" and release == "26.04")):
+            issues.append("Для HA нужна Astra 1.8, ALT SP 10.2 или Ubuntu 26.04 LTS")
         if version(facts.get("python", "")) < (3, 7, 0):
             issues.append("Для удалённого запуска Ansible Core 2.17 нужен Python 3.7 или новее")
         if facts.get("become") != "yes":

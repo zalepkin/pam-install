@@ -6,6 +6,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
+from catalog import LABELS, catalog_dir, discover, variants
 from aio import PROFILES, install_aio, validate_portal_domain
 from config_storage import storage_options
 from demo_aio import Trial
@@ -52,7 +53,7 @@ def choose(label, choices, default="1"):
         print(f"  {index}. {description}", file=sys.stderr)
     while True:
         answer = ask(label, default)
-        if answer.isascii() and len(answer) <= 2 and answer.isdecimal() and 1 <= int(answer) <= len(choices):
+        if answer.isascii() and len(answer) <= max(2, len(str(len(choices)))) and answer.isdecimal() and 1 <= int(answer) <= len(choices):
             return choices[int(answer) - 1][0]
         print("Введите номер варианта.", file=sys.stderr)
 
@@ -202,7 +203,7 @@ def get_service_config(path, scratch, mode):
                 raise
 
 
-def show_plan(plan):
+def show_plan(plan, config=None):
     if plan.get("operation") == "upgrade":
         print(
             f"\nПодготовка обновления {plan['mode'].upper()} · {plan['installed_release']} → {plan['target_release']}",
@@ -214,7 +215,12 @@ def show_plan(plan):
         address = settings.get("endpoint", "")
         if isinstance(address, list):
             address = ", ".join(address)
-        details = "".join(f" · {value}" for value in (address, settings.get("transport")) if value)
+        extra = ""
+        if config and settings["source"] == "existing":
+            extra = config[service].get("database") or config[service].get("bucket", "")
+        if config and service == "tls" and settings["source"] == "provided":
+            extra = Path(config[service]["certificate"]).name
+        details = "".join(f" · {value}" for value in (address, extra, settings.get("transport")) if value)
         print(f"  {SERVICE_LABELS[service]} — {SOURCE_LABELS[settings['source']]}{details}", file=sys.stderr)
         if settings.get("checks"):
             print(f"    Перед запуском: {', '.join(settings['checks'])}", file=sys.stderr)
@@ -284,8 +290,33 @@ def collect_target(mode, bundle, check_only, config):
     return values
 
 
+def pick_kit(args):
+    kits, notes = discover(catalog_dir(args.dist_dir))
+    for note in notes:
+        print(note, file=sys.stderr)
+    requested = args.mode or ("ha" if args.check_only else None)
+    options = []
+    for kit in kits:
+        for mode in variants(kit):
+            if requested and requested != mode:
+                continue
+            label = f"PAM {kit.version} · {LABELS[mode]} · {kit.files}"
+            if kit.problem:
+                print(f"{label} · {kit.problem}", file=sys.stderr)
+            else:
+                options.append(((kit, mode), label))
+    if not options:
+        raise ValueError("Нет готовых комплектов для этого режима. Проверьте --dist-dir или укажите архив.")
+    kit, mode = options[0][0] if len(options) == 1 else choose("Версия и вариант установки", options)
+    print(f"PAM {kit.version} · {LABELS[mode]} · {kit.files}", file=sys.stderr)
+    args.bundle, args.mode, args.companion = kit.archive, mode, kit.companion
+    return kit.verify()
+
+
 def run_wizard(args, parser):
     if args.retry_from:
+        if not args.bundle:
+            raise ValueError("Для продолжения укажите архив исходной установки")
         if args.mode not in (None, "local") or any((args.plan_only, args.check_only, args.config, args.pam_port,
                                                    args.from_version, args.operation)):
             raise ValueError("--retry-from продолжает локальный стенд с его сохранёнными параметрами")
@@ -295,7 +326,7 @@ def run_wizard(args, parser):
         if trial.state["phase"] != "ready":
             raise ValueError(trial.state["message"])
         return {"portal": trial.state["portal"], "credentials_file": str(trial.root / "credentials.json")}
-    release = inspect_bundle(args.bundle)
+    release = inspect_bundle(args.bundle) if args.bundle else pick_kit(args)
     operation = args.operation or "install"
     if operation == "install" and args.from_version is not None:
         raise ValueError("--from-version используется с --operation upgrade")
@@ -342,7 +373,7 @@ def choose_storage(custom):
 
 def review_and_run(args, parser, release, mode, config, custom):
     plan = wizard_plan(mode, config, args.check_only)
-    show_plan(plan)
+    show_plan(plan, config)
     if args.plan_only or plan["activation_pending"]:
         return {"release": release["release"], "state": "planned", **plan}
 
@@ -350,13 +381,18 @@ def review_and_run(args, parser, release, mode, config, custom):
         return run_local(args, release, config, plan, custom)
 
     target = collect_target(mode, args.bundle, args.check_only, config)
+    target.companion = getattr(args, "companion", None)
     if mode == "aio":
         validate_portal_domain(target.domain)
         validate_host_options(parser, target)
-        destination = f"{target.host}:{target.directory}"
+        destination = f"{target.host}:{target.port} · {target.directory}"
+        print(f"Портал PAM · {target.domain}", file=sys.stderr)
     else:
         validate_ha_target(target)
         destination = str(target.output)
+        print(f"Портал PAM · {target.ha_domain}\nОсновные узлы · {target.ha_main}", file=sys.stderr)
+        for label, key in (("SSH-воркеры", "ha_ssh_workers"), ("RDP-воркеры", "ha_rdp_workers")):
+            print(f"{label} · {getattr(target, key, '') or 'на основных узлах'}", file=sys.stderr)
     storage = choose_storage(custom and not args.check_only)
     operation = "Проверить поставку и плейбуки HA без сети" if args.check_only else f"Запустить установку {mode.upper()}"
     if not yes(f"{operation} · {destination}?"):

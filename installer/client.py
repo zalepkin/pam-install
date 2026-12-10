@@ -80,7 +80,8 @@ def main():
     web = commands.add_parser("web", help="открыть локальный веб-мастер установки")
     add_web_options(web)
     wizard = commands.add_parser("wizard", help="интерактивная установка AIO, HA или локального стенда в терминале")
-    wizard.add_argument("bundle", type=Path)
+    wizard.add_argument("bundle", type=Path, nargs="?", help="архив PAM; без архива открывается каталог поставок")
+    wizard.add_argument("--dist-dir", type=Path, help="каталог дистрибутивов (по умолчанию рядом с инсталлятором)")
     wizard.add_argument("--retry-from", type=Path, help="продолжить запуск локального AIO из каталога мастера")
     wizard.add_argument("--mode", choices=(*MODES, "local"), help="режим ha — экспериментальная установка кластера")
     wizard.add_argument("--operation", choices=("install", "upgrade"), help=argparse.SUPPRESS)
@@ -99,6 +100,10 @@ def main():
     if args.command == "install-aio":
         validate_host_options(install, args)
     try:
+        if getattr(args, "dist_dir", None) and args.bundle:
+            raise ValueError("Укажите либо архив, либо --dist-dir")
+        if getattr(args, "sha256", None) and not args.bundle:
+            raise ValueError("--sha256 требует явно указанного архива")
         if getattr(args, "sha256", None):
             if not re.fullmatch(r"[a-fA-F0-9]{64}", args.sha256):
                 raise ValueError("SHA-256 должен содержать 64 шестнадцатеричных символа")
