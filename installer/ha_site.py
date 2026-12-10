@@ -63,7 +63,7 @@ def addresses(value, label):
     return hosts
 
 
-REGISTRY_HINT = "Оставьте пустым, если недостающие образы уже загружены в Docker на основных узлах."
+REGISTRY_HINT = "Для штатного запуска оставьте пустым. Если образ rsyslog_kafka хранится во внутреннем Docker-реестре, укажите его адрес и путь проекта."
 
 
 def registry_prefix(value):

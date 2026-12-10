@@ -298,6 +298,20 @@ def check_node(address, node_port, groups, args, log):
     return node if app else None
 
 
+def configure_rsyslog_registry(environment, registry):
+    # The vendor play uses the registry host for login and the full project
+    # path for the image. Scope both values to this service's vars_file.
+    path = environment / "service_vars/pam_rsyslog.yml"
+    text = path.read_text()
+    for key, value in (("pam_docker_registry", registry.split("/", 1)[0]),
+                       ("pam_base_docker_registry", registry)):
+        entry = f"{key}: {json.dumps(value)}"
+        text, count = re.subn(rf"^{key}:.*$", entry, text, flags=re.MULTILINE)
+        if not count:
+            text = text.rstrip() + "\n" + entry + "\n"
+    path.write_text(text)
+
+
 def prepare_node_images(node, tags, registry, log):
     docker = ["sudo", "-n", "docker"]
     for tag in tags:
@@ -346,10 +360,6 @@ def run_playbooks(tree, environment, deployer, args, domain, balance, log, steps
         "ansible_ssh_common_args": shlex.join(("-F", "/dev/null", *(v for option in ssh_options for v in ("-o", option)))),
         "update_package_repo_cache": False,
         "postgres_drop_default_cluster": False,
-        "pam_docker_registry": "localhost",
-        "pam_base_docker_registry": "localhost",
-        "pam_custom_docker_registry": "localhost",
-        "pam_custom_external_docker_registry": "localhost",
     }
     mounts = ["--mount", f"type=bind,source={args.known_hosts},target=/pam-known-hosts,readonly"]
     if askpass is None:
@@ -527,6 +537,11 @@ def install_ha(args, config=None, storage=None, progress=lambda percent, message
     steps.extend(step for step in STEPS if step[0] not in skip)
     progress(30, "Проверяю состав поставки HA…")
     deployer, controller, images, aliases, node_images = image_plan(args.bundle, tree, config, getattr(args, "companion", None))
+    # events.yml owns rsyslog. Only the installer's external-service checks
+    # need images prepared before the vendor plays run.
+    client_images = [tag for tag in node_images if tag in (POSTGRES_IMAGE, S3_IMAGE)]
+    if registry and any(tag.startswith("localhost/rsyslog_kafka:") for tag in node_images):
+        configure_rsyslog_registry(environment, registry)
     result.update(directory=str(tree), image_count=len(images), aliases=aliases, node_images=node_images, registry=registry, checks_only=args.check_only,
                   parameters_to_connect=custom)
     fd = os.open(tree / "install-ha.log", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -565,7 +580,7 @@ def install_ha(args, config=None, storage=None, progress=lambda percent, message
         progress(50, "Загружаю образы на узлы…")
         for node in apps:
             if "pam_main" in nodes[(node.host, node.port)]:
-                prepare_node_images(node, node_images, registry, log)
+                prepare_node_images(node, client_images, registry, log)
         load_nodes(tree, apps, images, aliases, log)
         progress(70, "Выполняю плейбуки HA…")
         run_playbooks(tree, environment, deployer, args, domain, balance, log, steps)
