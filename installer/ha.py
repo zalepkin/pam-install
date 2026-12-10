@@ -1,4 +1,6 @@
 """Orchestrate the bundled PAM HA playbooks from a Docker controller."""
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,6 +9,7 @@ import shlex
 import shutil
 import socket
 import stat
+import tarfile
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -15,8 +18,10 @@ import zipfile
 from config_storage import VAULT_KEY, VAULT_MOUNT, save_configuration
 from external_ha import POSTGRES_IMAGE, S3_IMAGE, configure_external_ha
 from external_services import existing
+from ha_site import FIELDS, site_model, write_site
 from install_config import read_install_config, wizard_plan
-from payload import load_manifest, materialize, verify_blob
+from audit import image_metadata
+from payload import native_archive, load_manifest, materialize, verify_blob
 from preflight import (
     KEY_SSH_OPTIONS, PASSWORD_SSH_OPTIONS, check_facts, probe, ssh_command, ssh_environment,
     ssh_session, valid_host, validate_ssh_access,
@@ -36,20 +41,60 @@ APP_GROUPS = (
     "pam_kafka", "pam_debezium", "pam_event_sender",
 )
 INFRA_GROUPS = ("pam_postgresql", "pam_nfs", "pam_external_lb")
-OS_PACKAGES = {
-    "astra": {
-        "docker": ("python3-docker", "python3-requests"),
-        "postgres": ("postgresql-15", "postgresql-contrib", "python3-psycopg2"),
-        "storage": ("nfs-kernel-server",),
-        "nfs_client": ("nfs-common",),
-    },
-    "alt": {
-        "docker": ("python3-module-docker", "python3-module-requests"),
-        "postgres": ("postgresql15-server", "postgresql15-contrib", "python3-module-psycopg2"),
-        "storage": ("nfs-server", "rpcbind"),
-        "nfs_client": ("nfs-clients",),
-    },
-}
+
+
+PREREQUISITES = """
+- name: Prepare Docker for offline image loading
+  hosts: pam_main:pam_worker_ssh:pam_worker_rdp:pam_kafka:pam_debezium:pam_event_sender:pam_temporal
+  become: true
+  tasks:
+    - name: Check for an installed Docker CLI
+      ansible.builtin.command: docker --version
+      register: docker_cli
+      changed_when: false
+      failed_when: false
+    - name: Install Docker engine from the OS repository
+      ansible.builtin.package:
+        name: "{{ 'docker-engine' if ansible_os_family == 'Altlinux' else 'docker.io' }}"
+        state: present
+      when: docker_cli.rc != 0
+    - name: Install Python dependencies for Docker roles
+      ansible.builtin.package:
+        name: "{{ ['python3-module-docker','python3-module-requests'] if ansible_os_family == 'Altlinux' else ['python3-docker','python3-requests'] }}"
+        state: present
+    - name: Start Docker
+      ansible.builtin.systemd:
+        name: docker
+        enabled: true
+        state: started
+"""
+
+POSTGRES_PREREQUISITES = """
+- name: Prepare a dedicated Astra PostgreSQL host
+  hosts: pam_postgresql
+  become: true
+  tasks:
+    - name: Configure creation of the PAM cluster by pg-single
+      when: ansible_os_family == 'Astra Linux'
+      block:
+        - name: Install PostgreSQL cluster management
+          ansible.builtin.apt:
+            name: postgresql-common
+            state: present
+        - name: Check for a cluster using the PAM port
+          ansible.builtin.command: pg_lsclusters --no-header
+          register: pg_clusters
+          changed_when: false
+        - name: Require a free PostgreSQL port for a fresh installation
+          ansible.builtin.assert:
+            that: pg_clusters.stdout_lines | select('match', '^\\S+\\s+\\S+\\s+5432\\s') | list | length == 0
+            fail_msg: Port 5432 belongs to an existing PostgreSQL cluster
+        - name: Let pg-single initialize the PAM cluster
+          ansible.builtin.lineinfile:
+            path: /etc/postgresql-common/createcluster.conf
+            regexp: '^#?\\s*create_main_cluster\\s*='
+            line: 'create_main_cluster = false'
+"""
 
 
 def run_logged(command, log, label, timeout=300, capture=False, source=None, env=None):
@@ -82,38 +127,78 @@ def copy_site(tree, source):
     return environment
 
 
+def native_images(bundle, tree, release, shared):
+    def tags(path):
+        with path.open("rb") as source:
+            return [tag for item in image_metadata(source) if item["platform"] == "linux/amd64"
+                    for tag in item["tags"]]
+
+    images = {}
+    for path in sorted((tree / "images").glob("*.tar.gz")):
+        for tag in tags(path):
+            images[tag] = str(path.relative_to(tree))
+    missing = {f"images/{tag.split('/')[-1].replace(':', '_')}.tar.gz": tag for tag in shared if tag not in images}
+    if missing:
+        companions = sorted(bundle.parent.glob(f"bz-pam-{release}.*-aio.tar.gz"))
+        if len(companions) != 1:
+            raise ValueError(f"Рядом с архивом HA нужен один штатный архив AIO {release} для образов " +
+                             ", ".join(missing.values()))
+        with tarfile.open(companions[0], mode="r|gz", bufsize=1024 * 1024) as archive:
+            for member in archive:
+                name = member.name.removeprefix("./")
+                if name not in missing or not member.isfile() or member.issparse():
+                    continue
+                tag = missing.pop(name)
+                path = tree / name
+                with path.open("xb") as target:
+                    shutil.copyfileobj(archive.extractfile(member), target, 1024 * 1024)
+                if tag not in tags(path):
+                    raise ValueError(f"В архиве AIO отсутствует ожидаемый тег {tag}")
+                images[tag] = name
+                if not missing:
+                    break
+        if missing:
+            raise ValueError("В архиве AIO отсутствуют образы " + ", ".join(missing.values()))
+    return images
+
+
 def image_plan(bundle, tree, config):
-    with zipfile.ZipFile(bundle) as archive:
-        manifest = load_manifest(archive)
-        files = manifest["modes"]["ha"]["files"]
-        images = {
-            info["image"]: name for name, info in files.items()
-            if info.get("platform") == "linux/amd64" and info.get("image")
-        }
-        launch = (tree / "pam-deploy.sh").read_text()
-        image = re.search(r"^DEPLOER_VERSION=(deploer:[\w.-]+)$", launch, re.M)
-        if image is None or image[1] not in images:
-            raise ValueError("В пакете не найден штатный HA-образ деплоя")
-        controller = images.pop(image[1])
-        settings = (tree / "hosts/site/inventory/group_vars/all/00-all.yml").read_text()
-        shared_tag = re.search(r"^rsyslog_kafka_version:\s*([\w.-]+)", settings, re.M)
-        shared = [f"localhost/rsyslog_kafka:{shared_tag[1]}"] if shared_tag else []
-        if existing(config["postgresql"]):
-            shared.append(POSTGRES_IMAGE)
-        if existing(config["storage"]):
-            shared.append(S3_IMAGE)
-        for tag in shared:
-            if tag not in images:
-                for name, info in manifest["modes"]["aio"]["files"].items():
-                    if info.get("image") == tag and info.get("platform") == "linux/amd64":
-                        target = tree / name
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        with target.open("xb") as output:
-                            verify_blob(archive, name, info, output)
-                        images[tag] = name
-                        break
-                else:
-                    raise ValueError(f"В дистрибутиве отсутствует образ {tag} для HA")
+    launch = (tree / "pam-deploy.sh").read_text()
+    image = re.search(r"^DEPLOER_VERSION=(deploer:[\w.-]+)$", launch, re.M)
+    settings = (tree / "hosts/site/inventory/group_vars/all/00-all.yml").read_text()
+    shared_tag = re.search(r"^rsyslog_kafka_version:\s*([\w.-]+)", settings, re.M)
+    shared = [f"localhost/rsyslog_kafka:{shared_tag[1]}"] if shared_tag else []
+    if existing(config["postgresql"]):
+        shared.append(POSTGRES_IMAGE)
+    if existing(config["storage"]):
+        shared.append(S3_IMAGE)
+    if image is None:
+        raise ValueError("В дистрибутиве отсутствует версия HA-деплоера")
+    if native_archive(bundle):
+        images = native_images(bundle, tree, image[1].split(":")[1], shared)
+    else:
+        with zipfile.ZipFile(bundle) as archive:
+            manifest = load_manifest(archive)
+            files = manifest["modes"]["ha"]["files"]
+            images = {
+                info["image"]: name for name, info in files.items()
+                if info.get("platform") == "linux/amd64" and info.get("image")
+            }
+            for tag in shared:
+                if tag not in images:
+                    for name, info in manifest["modes"]["aio"]["files"].items():
+                        if info.get("image") == tag and info.get("platform") == "linux/amd64":
+                            target = tree / name
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            with target.open("xb") as output:
+                                verify_blob(archive, name, info, output)
+                            images[tag] = name
+                            break
+                    else:
+                        raise ValueError(f"В дистрибутиве отсутствует образ {tag} для HA")
+    if image[1] not in images:
+        raise ValueError("В пакете не найден штатный HA-образ деплоя")
+    controller = images.pop(image[1])
     aliases = {}
     kafka = (tree / "hosts/site/service_vars/pam_kafka_controller.yml").read_text()
     if not existing(config["kafka"]) and "/bitnamilegacy/" in kafka:
@@ -155,6 +240,8 @@ def inventory_groups(inventory, config=None):
     if config:
         omitted.update(group for key, group in (("postgresql", "pam_postgresql"), ("kafka", "pam_kafka"))
                        if existing(config[key]))
+        if existing(config["storage"]):
+            omitted.add("pam_nfs")
     balance_config = config.get("load_balancer", {}) if config else {}
     if balance_config.get("source") == "existing":
         omitted.add("pam_external_lb")
@@ -199,38 +286,13 @@ def check_node(address, node_port, groups, args, log):
         askpass_dir=getattr(args, "askpass_dir", None),
     )
     facts = probe(node)
-    problems = check_facts(facts, node.role)
+    problems = check_facts(facts, "ha-infra")
     if problems:
         raise ValueError(f"{address}: " + ". ".join(problems))
     system = facts.get("id", "")
-    if system == "astra" and facts.get("version_id", "").startswith("1.8"):
-        os_family = "astra"
-    elif system in ("altlinux", "alt", "altsp"):
-        os_family = "alt"
-    else:
+    if not ((system == "astra" and facts.get("version_id", "").startswith("1.8"))
+            or system in ("altlinux", "alt", "altsp")):
         raise ValueError(f"{address}: пакет HA содержит системные роли для Astra 1.8 и ALT")
-    requirements = OS_PACKAGES[os_family]
-    packages = set()
-    if app:
-        packages.update(requirements["docker"])
-    if "pam_main" in groups:
-        packages.update(requirements["nfs_client"])
-        packages.add("haproxy")
-    if "pam_external_lb" in groups:
-        packages.add("haproxy")
-    if "pam_nfs" in groups:
-        packages.update(requirements["storage"])
-    if "pam_postgresql" in groups:
-        packages.update(requirements["postgres"])
-    if packages:
-        query = ["dpkg-query", "-W", "-f=${db:Status-Abbrev}\n", *sorted(packages)] if os_family == "astra" else ["rpm", "-q", *sorted(packages)]
-        result = run_logged(
-            ssh_command(node, shlex.join(query)), log,
-            f"{address}: проверьте наличие офлайн-пакетов {', '.join(sorted(packages))}",
-            timeout=60, capture=True, env=ssh_environment(node),
-        )
-        if os_family == "astra" and any(not row.startswith("ii") for row in result.decode().splitlines()):
-            raise ValueError(f"{address}: часть требуемых системных пакетов не установлена")
     if app:
         clean_host = (
             "set -eu; test -d /run/systemd/system; "
@@ -307,11 +369,54 @@ def run_playbooks(tree, environment, deployer, args, domain, balance, log, steps
         )
 
 
+def trusted_fingerprints(value):
+    pins = {}
+    if not isinstance(value, str):
+        raise ValueError("Укажите доверенные SSH-отпечатки текстом")
+    for line in value.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split()
+        if (len(parts) != 2 or not valid_host(parts[0]) or parts[0] in pins
+                or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", parts[1])):
+            raise ValueError("Для каждой ВМ укажите отдельную строку: адрес SHA256:отпечаток")
+        pins[parts[0]] = parts[1]
+    return pins
+
+
+def pin_host_keys(nodes, pins, path):
+    addresses = {address for address, _ in nodes}
+    if set(pins) != addresses:
+        raise ValueError("Набор доверенных SSH-отпечатков должен совпадать со списком ВМ в inventory")
+    records = []
+    for address, port in sorted(nodes):
+        scan = subprocess.run(["ssh-keyscan", "-T", "8", "-p", str(port), address],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30, check=False)
+        for line in scan.stdout.decode("ascii").splitlines():
+            parts = line.split()
+            if len(parts) != 3 or parts[1] not in ("ssh-ed25519", "ssh-rsa",
+                                                    "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"):
+                continue
+            digest = hashlib.sha256(base64.b64decode(parts[2], validate=True)).digest()
+            if "SHA256:" + base64.b64encode(digest).decode().rstrip("=") == pins[address]:
+                host = address if port == 22 else f"[{address}]:{port}"
+                records.append(f"{host} {parts[1]} {parts[2]}\n")
+                break
+        else:
+            raise ValueError(f"{address}:{port}: сервер не предъявил ключ с доверенным отпечатком")
+    with path.open("x") as output:
+        output.writelines(records)
+    return path
+
+
 def validate_ha_target(args):
     if not args.check_only:
+        pins = trusted_fingerprints(getattr(args, "ha_fingerprints", ""))
+        if pins and getattr(args, "known_hosts", None):
+            raise ValueError("Выберите доверенные SSH-отпечатки или файл known_hosts")
+        validate_ssh_access(args, require_known_hosts=not pins)
         if args.site is None:
-            raise ValueError("Для запуска HA укажите --site")
-        validate_ssh_access(args)
+            return
         settings = args.site.resolve(strict=True) / "inventory" / "group_vars" / "all"
         for name in ("00-all.yml", "01_sensetive.yml"):
             if not (settings / name).is_file():
@@ -370,15 +475,24 @@ def install_ha(args, config=None, storage=None, progress=lambda percent, message
     if pending:
         raise ValueError(". ".join(pending))
     settings = validate_ha_target(args)
+    inputs = {key: getattr(args, key) for key in (*FIELDS, "ha_secrets") if getattr(args, key, None) is not None}
+    if inputs and args.site:
+        raise ValueError("Выберите поля площадки или --site")
+    model = site_model(inputs, config) if inputs or (not args.site and not args.check_only) else None
     tree = args.output.parent.resolve(strict=True) / args.output.name
     progress(10, "Распаковываю HA…")
     result = materialize(args.bundle, "ha", tree)
-    if not args.check_only:
+    if settings is not None:
         template = tree / "hosts/example/inventory/group_vars/all/01_sensetive.yml"
         if (settings / template.name).read_bytes() == template.read_bytes():
             raise ValueError("В настройках площадки остались штатные примеры секретов")
     environment = copy_site(tree, args.site.resolve(strict=True) if args.site else None)
+    if model:
+        write_site(environment, model)
     configure_external_ha(tree, environment, config)
+    # Install prerequisites on dedicated hosts before streaming Docker images.
+    prereq = tree / "plays/installer-prerequisites.yml"
+    prereq.write_text(PREREQUISITES + (POSTGRES_PREREQUISITES if model and not existing(config["postgresql"]) else ""))
     steps = []
     if (tree / "plays/external-trust.yml").is_file():
         steps.append(("external-trust", "external-trust.yml", ()))
@@ -389,6 +503,9 @@ def install_ha(args, config=None, storage=None, progress=lambda percent, message
     external_postgres = existing(config["postgresql"])
     balance_config = config["load_balancer"]
     skip = {"postgresql", "postgresql-init"} if external_postgres else set()
+    if existing(config["storage"]):
+        skip.add("nfs")
+        (environment / "service_vars/pam_nfs_client.yml").write_text("{}\n")
     if existing(balance_config):
         skip.add("load-balancer")
     steps.extend(step for step in STEPS if step[0] not in skip)
@@ -407,10 +524,10 @@ def install_ha(args, config=None, storage=None, progress=lambda percent, message
         )
         nodes, domain, balance = inventory_groups(json.loads(raw), config)
         result.update(nodes=len(nodes), main_nodes=sum("pam_main" in group for group in nodes.values()),
-                      phases=[phase for phase, _, _ in steps], portal=f"https://{domain}/")
+                      phases=["prerequisites", *(phase for phase, _, _ in steps)], portal=f"https://{domain}/")
         if args.check_only:
             external = ["--extra-vars", "@hosts/site/external.yml"] if (environment / "external.yml").is_file() else []
-            for phase, playbook, flags in steps:
+            for phase, playbook, flags in [("prerequisites", prereq.name, ()), *steps]:
                 run_logged(
                     [*run, "--entrypoint", "ansible-playbook", image, "-i", "hosts/site/inventory",
                      "--syntax-check", *external, *flags, f"plays/{playbook}"],
@@ -418,22 +535,25 @@ def install_ha(args, config=None, storage=None, progress=lambda percent, message
                 )
             return result
         balance = socket.getaddrinfo(balance, 443, type=socket.SOCK_STREAM)[0][4][0]
+        pins = trusted_fingerprints(getattr(args, "ha_fingerprints", ""))
+        if pins:
+            args.known_hosts = pin_host_keys(nodes, pins, environment / "known_hosts")
         apps = []
         for (address, node_port), roles in nodes.items():
             node = check_node(address, node_port, roles, args, log)
             if node is not None:
                 apps.append(node)
+        progress(45, "Подготавливаю системные пакеты на узлах…")
+        run_playbooks(tree, environment, deployer, args, domain, balance, log,
+                      [("prerequisites", prereq.name, ())])
         progress(50, "Загружаю образы на узлы…")
         load_nodes(tree, apps, images, aliases, log)
         progress(70, "Выполняю плейбуки HA…")
         run_playbooks(tree, environment, deployer, args, domain, balance, log, steps)
         run, image = docker_runner(tree, deployer)
-        tls_args = ["-k"]
-        if existing(balance_config):
-            # External LB uses TCP passthrough to the PAM frontend.
-            ca = balance_config.get("ca_certificate", environment / "files/certs/ca_cert.pem")
-            run.extend(["--mount", f"type=bind,source={ca},target=/pam-lb-ca.pem,readonly"])
-            tls_args = ["--cacert", "/pam-lb-ca.pem"]
+        ca = balance_config.get("ca_certificate", environment / "files/certs/ca_cert.pem")
+        run.extend(["--mount", f"type=bind,source={ca},target=/pam-lb-ca.pem,readonly"])
+        tls_args = ["--cacert", "/pam-lb-ca.pem"]
         for path in ("/", "/auth/realms/pam/.well-known/openid-configuration"):
             run_logged(
                 [*run, "--add-host", f"{domain}:{balance}", "--entrypoint", "curl", image,
@@ -441,6 +561,8 @@ def install_ha(args, config=None, storage=None, progress=lambda percent, message
                  "--retry", "12", "--retry-delay", "3", f"https://{domain}{path}"],
                 log, "Портал HA не прошёл проверку через балансировщик", timeout=210,
             )
+    if model:
+        result["credentials_file"] = str(environment / "inventory/group_vars/all/01_sensetive.yml")
     result.update(save_configuration(
         storage, config, "ha", result["release"],
         lambda payload: save_ha_vault(tree, deployer, domain, balance, payload),

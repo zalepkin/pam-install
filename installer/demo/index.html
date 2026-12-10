@@ -25,7 +25,62 @@
     .choices, .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
     .choices { margin-top: 16px; }
     .config-options { margin-top: 14px; }
-    .config-options summary { color: var(--link); cursor: pointer; }
+    #setup details {
+      min-width: 0; border: 1px solid #485b72; border-radius: 8px; background: #101b2a;
+      padding: 0 14px;
+    }
+    #setup summary { padding: 13px 0; color: var(--link); cursor: pointer; font-weight: 650; }
+    #setup details[open] { padding-bottom: 16px; }
+    #setup details[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 14px; }
+    #setup details > label.field + label.field { margin-top: 12px; }
+    #setup > fieldset, #custom > fieldset {
+      --section-accent: #8ebdf5;
+      padding: 0 16px 18px; margin: 24px 0 0;
+      border: 1px solid #4a6078; border-left: 4px solid var(--section-accent);
+      background: #141f2e; border-radius: 8px;
+    }
+    #custom > [data-section="kafka"] { --section-accent: #c6a5ed; }
+    #custom > [data-section="storage"] { --section-accent: #72cabe; }
+    #custom > [data-section="tls"] { --section-accent: #e6bb80; }
+    #custom > [data-section="load_balancer"] { --section-accent: #9dc890; }
+    #target-ha, #target-ssh { scroll-margin-top: 12px; }
+    #setup > fieldset > legend, #custom > fieldset > legend {
+      float: left; position: sticky; top: 0; z-index: 1;
+      box-sizing: content-box; width: 100%; margin: 0 -16px 16px; padding: 12px 16px;
+      background: #27394b; border-bottom: 1px solid #4a6078; border-radius: 5px 7px 0 0;
+      color: #f3f7fc; font-size: 1.05rem; line-height: 1.4;
+    }
+    #setup > fieldset > legend + *, #custom > fieldset > legend + * { clear: both; }
+    #setup :is(input, select, textarea, summary) { scroll-margin-top: 68px; }
+    #custom [data-fields] { border-top: 1px solid #36485e; padding-top: 14px; border-radius: 0; }
+    #custom > fieldset:focus-within, #setup > fieldset:focus-within { border-top-color: var(--section-accent); }
+    .fields > *, .field input, .field select, .field textarea { min-width: 0; }
+    #setup .section-toggle {
+      display: flex; align-items: center; gap: .6rem; width: 100%; text-align: left;
+      background: transparent; padding: 0; color: inherit; border-radius: 2px;
+    }
+    .source-switch { display: inline-flex; flex-wrap: wrap; gap: 3px; margin-top: 9px; padding: 3px; border-radius: 8px; background: #142031; }
+    .source-switch label { position: relative; cursor: pointer; }
+    .source-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+    .source-switch span { display: block; padding: 6px 12px; border: 1px solid transparent; border-radius: 6px; font-size: .85rem; font-weight: 500; color: var(--muted); }
+    .source-switch input:checked + span { background: #344c63; border-color: #708ca7; color: white; }
+    .source-switch input:focus-visible + span { outline: 2px solid var(--link); }
+    .service-help { font-size: .9rem; color: var(--muted); }
+    .section-toggle::before { content: "▸"; color: var(--section-accent); }
+    .section-toggle[aria-expanded="true"]::before { content: "▾"; }
+    .section-choice { margin-left: auto; font-size: .82rem; font-weight: 500; color: #c5d6e8; overflow-wrap: anywhere; }
+    #target-ha.folded .section-toggle { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+    #target-ha.folded .section-choice { grid-column: 2; margin-left: 0; white-space: pre-line; line-height: 1.55; }
+    #setup .folded { padding-bottom: 0; display: flow-root; }
+    #setup .folded > legend { position: static; margin-bottom: 0; border-bottom: 0; }
+    #ha-infra { display: grid; gap: 12px; }
+    #ha-infra:has(> label:not([hidden])) { border-block: 1px solid var(--border); padding-block: 16px; }
+    #ha-infra > label { display: grid; align-items: center; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 12px; }
+    #ha-workers input { margin-top: auto; }
+    @media (max-width: 590px) {
+      #ha-infra > label { grid-template-columns: 1fr; gap: 6px; }
+      .section-toggle { flex-wrap: wrap; }
+    }
     .config-help { margin: 10px 0; color: var(--muted); font-size: .92rem; }
     .config-help a { color: var(--link); }
     .choice { display: flex; gap: 9px; align-items: flex-start; border: 1px solid var(--border); border-radius: 9px; padding: 14px; cursor: pointer; }
@@ -78,7 +133,7 @@
           <select name="topology">
             <option value="local">AIO · локальный стенд Docker Desktop</option>
             <option value="aio">AIO · Linux-ВМ по SSH</option>
-            <option value="ha">HA · кластер по inventory (экспериментально)</option>
+            <option value="ha">HA · кластер (экспериментально)</option>
           </select>
         </label>
         <div class="choices">
@@ -104,10 +159,12 @@
         <div id="custom" hidden>
           <fieldset data-section="postgresql">
             <legend>PostgreSQL</legend>
-            <label class="field">Источник
-              <select name="source"><option value="bundled">Из поставки</option><option value="existing">Уже есть PostgreSQL</option></select>
-            </label>
+            <div class="source-switch" role="group" aria-label="Источник — postgresql">
+              <label><input type="radio" name="source_postgresql" value="bundled" checked><span>Из поставки</span></label>
+              <label><input type="radio" name="source_postgresql" value="existing"><span>Свой PostgreSQL</span></label>
+            </div>
             <fieldset data-fields class="fields" hidden>
+              <p class="service-help wide">Укажите адрес и порт существующего PostgreSQL, доступного с узлов PAM. В поле «База данных» введите имя базы для PAM. Если PostgreSQL устанавливает мастер, выберите «Из поставки».</p>
               <label class="field">Адрес<input name="host" placeholder="postgres.example" required></label>
               <label class="field">Порт<input name="port" type="number" value="5432" min="1" max="65535" required></label>
               <label class="field">База данных<input name="database" placeholder="pam" required></label>
@@ -123,10 +180,12 @@
 
           <fieldset data-section="kafka">
             <legend>Kafka</legend>
-            <label class="field">Источник
-              <select name="source"><option value="bundled">Из поставки</option><option value="existing">Уже есть Kafka</option></select>
-            </label>
+            <div class="source-switch" role="group" aria-label="Источник — kafka">
+              <label><input type="radio" name="source_kafka" value="bundled" checked><span>Из поставки</span></label>
+              <label><input type="radio" name="source_kafka" value="existing"><span>Своя Kafka</span></label>
+            </div>
             <fieldset data-fields class="fields" hidden>
+              <p class="service-help wide">Введите bootstrap-адреса брокеров в формате хост:порт через запятую. Узлам PAM нужен доступ и к адресам, которые брокеры публикуют в advertised.listeners. Протокол выбирайте по настройкам слушателя Kafka.</p>
               <label class="field wide">Брокеры<textarea name="bootstrap_servers" rows="2" placeholder="kafka-1.example:9093, kafka-2.example:9093" required></textarea></label>
               <label class="field">Протокол
                 <select name="security_protocol"><option value="PLAINTEXT">PLAINTEXT</option><option value="SSL">SSL</option><option value="SASL_SSL">SASL_SSL</option><option value="SASL_PLAINTEXT">SASL_PLAINTEXT</option></select>
@@ -145,10 +204,12 @@
 
           <fieldset data-section="storage">
             <legend>Хранилище записей сессий</legend>
-            <label class="field">Источник
-              <select name="source"><option value="bundled" id="bundled-storage">MinIO из поставки</option><option value="existing">Уже есть S3-совместимое хранилище</option></select>
-            </label>
+            <div class="source-switch" role="group" aria-label="Источник — storage">
+              <label><input type="radio" name="source_storage" value="bundled" checked><span id="bundled-storage">MinIO из поставки</span></label>
+              <label><input type="radio" name="source_storage" value="existing"><span>Своё S3</span></label>
+            </div>
             <fieldset data-fields class="fields" hidden>
+              <p class="service-help wide">Укажите адрес S3 API, имя бакета для записей сессий и ключи доступа к этому бакету.</p>
               <label class="field">Адрес S3<input name="endpoint" type="url" placeholder="https://s3.example:9000" required></label>
               <label class="field">Бакет<input name="bucket" placeholder="pam-sessions" required></label>
               <label class="field">Access key<input name="access_key" autocomplete="off" required></label>
@@ -160,10 +221,12 @@
 
           <fieldset data-section="tls">
             <legend>HTTPS-сертификат портала</legend>
-            <label class="field">Источник
-              <select name="source"><option value="generated">Сгенерировать</option><option value="provided">Использовать свой сертификат</option></select>
-            </label>
+            <div class="source-switch" role="group" aria-label="Источник — tls">
+              <label><input type="radio" name="source_tls" value="generated" checked><span>Сгенерировать</span></label>
+              <label><input type="radio" name="source_tls" value="provided"><span>Свой сертификат</span></label>
+            </div>
             <fieldset data-fields class="fields" hidden>
+              <p class="service-help wide">Выберите PEM-файл сертификата для DNS-имени портала и соответствующий приватный ключ. Импорт сертификата доступен при установке AIO.</p>
               <label class="field">Сертификат или полная цепочка<input name="certificate" type="file" accept=".crt,.pem,.cer" required></label>
               <label class="field">Приватный PEM-ключ<input name="private_key" type="file" accept=".pem,.key" required></label>
             </fieldset>
@@ -174,10 +237,12 @@
           </fieldset>
           <fieldset data-section="load_balancer">
             <legend>Балансировщик</legend>
-            <label class="field">Источник
-              <select name="source"><option value="bundled">Из поставки</option><option value="existing">Балансировщик площадки</option></select>
-            </label>
+            <div class="source-switch" role="group" aria-label="Источник — load_balancer">
+              <label><input type="radio" name="source_load_balancer" value="bundled" checked><span>Из поставки</span></label>
+              <label><input type="radio" name="source_load_balancer" value="existing"><span>Свой балансировщик</span></label>
+            </div>
             <fieldset data-fields class="fields" hidden>
+              <p class="service-help wide">Укажите IPv4 или VIP существующего балансировщика, на который направлен DNS портала. Балансировщик площадки должен передавать TLS-трафик на вход PAM.</p>
               <label class="field">IPv4-адрес или VIP<input name="address" placeholder="192.0.2.10" required></label>
               <label class="field">CA балансировщика<input name="ca_certificate" type="file" accept=".crt,.pem,.cer"></label>
             </fieldset>
@@ -197,9 +262,11 @@
         <fieldset id="target-ha" data-target hidden disabled>
           <legend>Площадка HA</legend>
           <label class="check-option"><input id="check-only" type="checkbox"> Проверить HA-плейбуки без доступа к ВМ</label>
-          <div class="fields">
+          <div class="fields" id="ha-layout">
             <label class="field">Новый каталог на управляющей машине<input name="output" placeholder="./pam-ha"></label>
-            <label class="field">Папка площадки с inventory и настройками<input name="site" placeholder="./site" required></label>
+            <div class="wide" id="ha-infra" hidden></div>
+            <div class="fields wide" id="ha-workers"></div>
+            <div class="fields wide" id="ha-system"></div>
           </div>
         </fieldset>
         <fieldset id="target-ssh" data-target hidden disabled>
@@ -214,6 +281,7 @@
             <details class="config-options wide">
               <summary>Проверка подлинности SSH-серверов</summary>
               <p class="config-help">SSH сверяет ключ сервера с доверенной записью в <code>known_hosts</code> при входе и по ключу, и по паролю. По умолчанию берётся файл на машине мастера. Для нового сервера сначала сверьте отпечаток ключа с администратором площадки.</p>
+              <label class="field" id="ha-pins" hidden>Доверенные отпечатки узлов HA (по одному на строку, можно использовать вместо файла)<textarea name="ha_fingerprints" placeholder="192.0.2.10 SHA256:…" disabled></textarea></label>
               <label class="field">Другой файл <code>known_hosts</code><input name="known_hosts" placeholder="~/.ssh/known_hosts"></label>
             </details>
           </div>
@@ -291,9 +359,53 @@
     let canContinue = false;
     let lastDirectory;
     let lastPlan = null;
+    let haSchema;
+    let importedServices;
     let busy = false;
     let generation = 0;
     let pollTimer;
+
+    // Keep controls mounted and enabled when a card is folded so plans,
+    // uploaded files and validation use the same fields as an open card.
+    const cards = [...sections, ...targets, configStorage];
+    for (const card of cards) {
+      const legend = card.querySelector(":scope > legend");
+      const body = document.createElement("div");
+      body.id = (card.id || card.dataset.section) + "-body";
+      while (legend.nextElementSibling) body.append(legend.nextElementSibling);
+      card.append(body);
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "section-toggle";
+      toggle.textContent = legend.textContent;
+      const choice = document.createElement("span");
+      choice.className = "section-choice";
+      toggle.append(choice);
+      legend.replaceChildren(toggle);
+      toggle.setAttribute("aria-controls", body.id);
+      function fold(closed) {
+        body.hidden = closed;
+        card.classList.toggle("folded", closed);
+        toggle.setAttribute("aria-expanded", String(!closed));
+      }
+      const sources = body.querySelector(".source-switch");
+      if (sources) {
+        legend.append(sources);
+        sources.addEventListener("click", event => {
+          if (event.target.matches("input") && ["existing", "provided"].includes(event.target.value)) fold(false);
+        });
+        sources.addEventListener("change", () => fold(false));
+      }
+      fold(Boolean(card.dataset.section));
+      toggle.addEventListener("click", () => {
+        fold(!body.hidden);
+        if (card.id === "target-ha") sync();
+      });
+      card.addEventListener("invalid", () => {
+        fold(false);
+        if (card.id === "target-ha") sync();
+      }, true);
+    }
 
     function custom() {
       return form.elements.flow.value === "custom";
@@ -319,7 +431,19 @@
       const passwordAuth = form.elements.authentication.value === "password";
       byId("ssh-identity").hidden = form.elements.identity.disabled = passwordAuth;
       byId("ssh-password").hidden = form.elements.ssh_password.disabled = !passwordAuth;
-      form.elements.site.required = !checkOnly();
+      if (haSchema) {
+        const source = section => custom()
+          ? form.querySelector(`[data-section="${section}"] .source-switch input:checked`).value
+          : form.elements.flow.value === "config" ? importedServices?.[section]?.source : "bundled";
+        for (const [field, section] of Object.entries(haSchema.ha_bundled_fields)) {
+          const input = form.elements[field];
+          input.disabled = input.closest("label").hidden = source(section) === "existing";
+        }
+        byId("ha-infra").hidden = !byId("ha-infra").querySelector("label:not([hidden])");
+        byId("ha-events-title").textContent = source("kafka") === "existing"
+          ? haSchema.ha_external_events : haSchema.ha_fields.ha_events[0];
+      }
+      byId("ha-pins").hidden = form.elements.ha_fingerprints.disabled = topology.value !== "ha" || checkOnly();
       form.elements.output.placeholder = checkOnly() ? "./pam-ha-check" : "./pam-ha";
       byId("bundled-storage").textContent = topology.value === "ha" ? "NFS из поставки" : "MinIO из поставки";
       start.textContent = phase === "error" ? "Начать установку заново" : checkOnly() ? "Проверить плейбуки HA" : topology.value === "ha" ? "Установить HA" : "Установить AIO";
@@ -330,7 +454,7 @@
       aioTls.hidden = topology.value === "ha";
       for (const field of aioTls.querySelectorAll("input")) field.disabled = aioTls.hidden;
       for (const section of sections) {
-        const source = section.querySelector("[name=source]");
+        const source = section.querySelector(".source-switch input:checked");
         const fields = section.querySelector("[data-fields]");
         section.disabled = !custom();
         fields.disabled = fields.hidden = !["existing", "provided"].includes(source.value);
@@ -341,6 +465,40 @@
           field.hidden = !show;
           field.querySelector("input,select").disabled = !show;
         }
+      }
+      for (const card of cards) {
+        const select = card.querySelector(".source-switch input:checked");
+        let choice = "";
+        if (select && select.value === "existing") {
+          const value = name => card.querySelector(`[name="${name}"]`).value.trim();
+          if (card.dataset.section === "postgresql") {
+            const host = value("host"), port = value("port"), database = value("database");
+            choice = [host && (port ? host + ":" + port : host), database].filter(Boolean).join(" / ");
+          } else if (card.dataset.section === "kafka") {
+            choice = value("bootstrap_servers").split(/[\s,]+/).filter(Boolean).join(", ");
+          } else if (card.dataset.section === "storage") {
+            choice = [value("endpoint"), value("bucket")].filter(Boolean).join(" · ");
+          } else if (card.dataset.section === "load_balancer") {
+            choice = value("address");
+          }
+        } else if (card.dataset.section === "tls" && select?.value === "provided") {
+          choice = card.querySelector('[name="certificate"]').files[0]?.name || "";
+        }
+        if (card.id === "target-ha") {
+          const domain = form.elements.ha_domain?.value.trim();
+          const hosts = name => (form.elements[name]?.value || "").split(/[\s,]+/).filter(Boolean).join(", ");
+          choice = card.classList.contains("folded") ? [
+            "Домен: " + (domain || "не указан"),
+            "Основные узлы: " + (hosts("ha_main") || "не указаны"),
+            "SSH-воркеры: " + (hosts("ha_ssh_workers") || "на основных узлах"),
+            "RDP-воркеры: " + (hosts("ha_rdp_workers") || "на основных узлах"),
+          ].join("\n") : domain || "";
+        }
+        if (card.id === "target-ssh") choice = form.elements.authentication.selectedOptions[0].textContent;
+        if (card.id === "target-aio") choice = form.elements.host.value;
+        if (card.id === "target-local") choice = "HTTPS " + (card.querySelector("input").value || card.querySelector("input").placeholder);
+        if (card.id === "configuration-storage") choice = [form.elements["save-local"].checked && "На диск", form.elements["save-vault"].checked && "Vault"].filter(Boolean).join(" · ");
+        card.querySelector(".section-choice").textContent = choice;
       }
       byId("maintenance").hidden = topology.value === "ha";
       byId("manage-local").hidden = topology.value !== "local";
@@ -368,6 +526,7 @@
       sync();
     }
     function updateForm(event) {
+      if (event.target.name === "config_path" || event.target.name === "flow") importedServices = null;
       if (configStorage.contains(event.target)) sync();
       else invalidate();
     }
@@ -381,6 +540,10 @@
         for (const container of targets.filter((group) => !group.disabled)) {
           for (const field of container.querySelectorAll("[name]:not(:disabled)")) {
             const value = field.type === "password" ? field.value : field.value.trim();
+            if (field.dataset.haSecret) {
+              if (value) (target.ha_secrets ??= {})[field.name] = value;
+              continue;
+            }
             if (value) target[field.name] = field.type === "number" ? Number(value) : value;
           }
         }
@@ -402,7 +565,9 @@
         settings[name] = {};
         for (const field of section.querySelectorAll("[name],[data-secret-file]")) {
           if (field.matches(":disabled")) continue;
-          if (field.type === "file") {
+          if (field.type === "radio") {
+            if (field.checked) settings[name].source = field.value;
+          } else if (field.type === "file") {
             if (field.files.length) {
               const nameInConfig = field.dataset.secretFile ?? field.name;
               if (files[name]?.[nameInConfig] !== undefined) {
@@ -431,6 +596,7 @@
 
     function showPlan(plan) {
       lastPlan = plan;
+      if (form.elements.flow.value === "config") importedServices = plan.services;
       const list = byId("sources");
       list.replaceChildren();
       for (const [name, service] of Object.entries(plan.services)) {
@@ -532,9 +698,64 @@
         byId("previous-install").hidden = !state.previous_directory;
         byId("previous-install").textContent = state.previous_directory ? "Каталог предыдущего стенда: " + state.previous_directory : "";
         if (phase === "removed") byId("result").hidden = true;
-        const ha = topology.querySelector('option[value="ha"]');
-        ha.hidden = ha.disabled = !state.modes.includes("ha");
-        if (ha.disabled && topology.value === "ha") topology.value = "aio";
+        if (!form.elements.ha_domain && state.ha_fields) {
+          haSchema = state;
+          const container = byId("ha-layout");
+          for (const [name, [title, defaultValue]] of Object.entries(state.ha_fields)) {
+            const label = document.createElement("label");
+            label.className = "field";
+            const caption = document.createElement("span");
+            caption.textContent = title;
+            if (name === "ha_events") caption.id = "ha-events-title";
+            label.append(caption);
+            const input = document.createElement("input");
+            input.name = name;
+            input.value = defaultValue;
+            input.required = !["ha_events", "ha_ssh_workers", "ha_rdp_workers"].includes(name);
+            label.append(input);
+            if (!input.required) {
+              const hint = document.createElement("small");
+              hint.className = "muted";
+              hint.textContent = state.ha_placement_hint;
+              label.append(hint);
+            }
+            if (["ha_pg", "ha_lb", "ha_nfs"].includes(name)) {
+              byId("ha-infra").append(label);
+            } else if (name === "ha_domain" || name === "ha_main") {
+              if (name === "ha_main") label.classList.add("wide");
+              container.insertBefore(label, byId("ha-infra"));
+            } else if (name === "ha_events") {
+              label.classList.add("wide");
+              container.insertBefore(label, byId("ha-workers"));
+            } else if (name.endsWith("_workers")) {
+              byId("ha-workers").append(label);
+            } else {
+              byId("ha-system").append(label);
+            }
+          }
+          const options = document.createElement("details");
+          options.className = "wide";
+          const heading = document.createElement("summary");
+          heading.textContent = "Пароли сервисов HA · по умолчанию генерируются";
+          options.append(heading);
+          for (const [name, title] of Object.entries(state.ha_secrets)) {
+            const label = document.createElement("label");
+            label.className = "field";
+            label.textContent = title;
+            const input = document.createElement("input");
+            input.name = name;
+            input.type = "password";
+            input.autocomplete = "new-password";
+            input.dataset.haSecret = "true";
+            label.append(input);
+            options.append(label);
+          }
+          container.append(options);
+        }
+        for (const option of topology.options) {
+          option.hidden = option.disabled = !state.modes.includes(option.value === "local" ? "aio" : option.value);
+        }
+        if (topology.selectedOptions[0]?.disabled) topology.value = state.modes[0];
         byId("version").textContent = state.release;
         byId("target-local").querySelector("input").placeholder = state.pam_port ?? 8443;
         byId("status").textContent = state.message;

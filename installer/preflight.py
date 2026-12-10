@@ -222,7 +222,7 @@ def add_ssh_options(parser, required=False):
                         help="файл доверенных ключей SSH-серверов (по умолчанию ~/.ssh/known_hosts)")
 
 
-def validate_ssh_access(args):
+def validate_ssh_access(args, *, require_known_hosts=True):
     if not re.fullmatch(r"[a-zA-Z_][\w.-]*", args.user or "", re.ASCII):
         raise ValueError("Укажите допустимое имя SSH-пользователя")
     if getattr(args, "password_file", None) is not None and not hasattr(args, "ssh_password"):
@@ -241,6 +241,8 @@ def validate_ssh_access(args):
         args.identity = key.expanduser().resolve()
         if not args.identity.is_file():
             raise ValueError("Файл приватного SSH-ключа не найден")
+    if not require_known_hosts:
+        return
     args.known_hosts = (getattr(args, "known_hosts", None) or DEFAULT_KNOWN_HOSTS).expanduser().resolve()
     if not args.known_hosts.is_file():
         raise ValueError(f"Файл доверенных ключей SSH-серверов не найден: {args.known_hosts}")

@@ -103,16 +103,17 @@ def describe(manifest):
     }
 
 
-def native_aio(bundle):
+def native_archive(bundle):
     with bundle.open("rb") as source:
         return source.read(2) == b"\x1f\x8b"
 
 
-def read_native_aio(bundle, tree=None):
+def read_native_release(bundle, tree=None):
     files = set()
     directories = set()
     size = 0
     release = None
+    ha_release = None
     try:
         with gzip.open(bundle, "rb") as stream, tarfile.open(fileobj=stream, mode="r|") as archive:
             for member in archive:
@@ -131,17 +132,21 @@ def read_native_aio(bundle, tree=None):
                 files.add(name)
                 size += member.size
                 source = archive.extractfile(member)
-                if name == "envs/.env":
+                if name in ("envs/.env", "pam-deploy.sh"):
                     if member.size > MANIFEST_LIMIT:
-                        raise ValueError("Слишком большой envs/.env")
+                        raise ValueError(f"Слишком большой {name}")
                     data = source.read()
+                    if name == "pam-deploy.sh":
+                        tag = re.search(rb"^DEPLOER_VERSION=deploer:([0-9.]+)$", data, re.M)
+                        ha_release = tag[1].decode() if tag else None
+                if name == "envs/.env":
                     match = re.search(rb"^RELEASE_VERSION=([a-zA-Z0-9._+-]+)\s*$", data, re.M)
                     release = match[1].decode() if match else None
                 if tree is not None:
                     target = tree / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with target.open("xb") as output:
-                        if name == "envs/.env":
+                        if name in ("envs/.env", "pam-deploy.sh"):
                             output.write(data)
                         else:
                             shutil.copyfileobj(source, output, BLOCK)
@@ -149,10 +154,14 @@ def read_native_aio(bundle, tree=None):
             while stream.read(BLOCK):
                 pass
     except tarfile.TarError as error:
-        raise ValueError(f"Повреждён архив AIO: {error}") from error
+        raise ValueError(f"Повреждён архив PAM: {error}") from error
+    if ha_release and {"plays/pam.yml", "hosts/example/inventory/inventory.yml"} <= files:
+        check_layout(files, directories, "pam-deploy.sh")
+        return {"release": ha_release, "components": {}, "modes": {
+            "ha": {"entrypoint": "pam-deploy.sh", "files": len(files), "bytes": size}}}
     required = {"Makefile", "compose/stacks/all.compose.yml", "compose/overlays/all.compose.yml"}
     if not release or required - files or not any(name.startswith("images/") for name in files):
-        raise ValueError("Ожидается штатный архив AIO с Makefile, профилем all и образами")
+        raise ValueError("Архив не содержит полного дерева установки PAM AIO или HA")
     check_layout(files, directories, "Makefile")
     return {"release": release, "components": {}, "modes": {
         "aio": {"entrypoint": "Makefile", "files": len(files), "bytes": size}
@@ -160,8 +169,8 @@ def read_native_aio(bundle, tree=None):
 
 
 def inspect_bundle(bundle, verify=False):
-    if native_aio(bundle):
-        return read_native_aio(bundle)
+    if native_archive(bundle):
+        return read_native_release(bundle)
     with zipfile.ZipFile(bundle) as archive:
         manifest = load_manifest(archive)
         verified = set()
@@ -181,17 +190,17 @@ def inspect_bundle(bundle, verify=False):
 def materialize(bundle, mode, output):
     if output.exists() or output.is_symlink():
         raise ValueError(f"Каталог назначения уже существует: {output}")
-    if native_aio(bundle):
-        if mode != "aio":
-            raise ValueError("Этот дистрибутив содержит только AIO")
+    if native_archive(bundle):
         with tempfile.TemporaryDirectory(prefix=".pam-unpack-", dir=output.parent) as stage:
             tree = Path(stage) / "deployment"
             tree.mkdir(mode=0o700)
-            summary = read_native_aio(bundle, tree)
+            summary = read_native_release(bundle, tree)
+            if mode not in summary["modes"]:
+                raise ValueError(f"В архиве отсутствует режим {mode.upper()}")
             if output.exists() or output.is_symlink():
                 raise ValueError(f"Каталог назначения уже существует: {output}")
             tree.rename(output)
-        return {"release": summary["release"], "mode": mode, "entrypoint": "Makefile"}
+        return {"release": summary["release"], "mode": mode, "entrypoint": summary["modes"][mode]["entrypoint"]}
     with zipfile.ZipFile(bundle) as archive:
         manifest = load_manifest(archive)
         layout = manifest["modes"][mode]

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from aio import PROFILES, install_aio, validate_portal_domain
 from config_storage import storage_options
 from demo_aio import Trial
+from ha_site import BUNDLED_FIELDS, EXTERNAL_EVENTS_LABEL, PLACEMENT_HINT, FIELDS, SECRET_FIELDS, site_model
 from ha import install_ha, validate_ha_target
 from install_config import port, read_install_config, upgrade_plan, validate_install_config, wizard_plan
 from local_aio import free_local_port
@@ -221,7 +222,7 @@ def show_plan(plan):
         print(f"  {limitation}", file=sys.stderr)
 
 
-def collect_target(mode, bundle, check_only):
+def collect_target(mode, bundle, check_only, config):
     values = SimpleNamespace(bundle=bundle, check_only=check_only)
     if mode == "aio":
         values.domain = ask("DNS-имя портала PAM")
@@ -232,7 +233,26 @@ def collect_target(mode, bundle, check_only):
         values.profile = PROFILES[0]
     else:
         values.output = path_field("Новый каталог HA на управляющей машине", "./pam-ha-check" if check_only else "./pam-ha")
-        values.site = path_field("Папка площадки с inventory и настройками", optional=check_only)
+        values.site = None
+        hidden = {key for key, section in BUNDLED_FIELDS.items() if config[section]["source"] == "existing"}
+        for key, (label, default) in FIELDS.items():
+            if key in hidden:
+                continue
+            optional = key in ("ha_events", "ha_ssh_workers", "ha_rdp_workers")
+            if key == "ha_events" and config["kafka"]["source"] == "existing":
+                label = EXTERNAL_EVENTS_LABEL
+            if optional:
+                label += ". " + PLACEMENT_HINT
+            setattr(values, key, ask(label, default or None, optional=optional))
+        if sys.stdin.isatty() and yes("Задать свои пароли сервисов HA? По умолчанию мастер генерирует их"):
+            values.ha_secrets = {}
+            for key, label in SECRET_FIELDS.items():
+                if key in hidden:
+                    continue
+                value = getpass.getpass(label + " (Enter — сгенерировать): ", stream=sys.stderr)
+                if value:
+                    values.ha_secrets[key] = value
+        site_model(vars(values), config)
     if not check_only:
         values.user = ask("SSH-логин")
         authentication = choose("Способ входа по SSH", (("key", "Приватный SSH-ключ"), ("password", "Пароль")))
@@ -246,7 +266,21 @@ def collect_target(mode, bundle, check_only):
             "known_hosts хранит доверенные ключи серверов. SSH сверяет их при подключении по ключу и по паролю.",
             file=sys.stderr,
         )
-        values.known_hosts = path_field("Файл доверенных ключей SSH-серверов", "~/.ssh/known_hosts")
+        if mode == "ha" and choose("Доверенные ключи серверов", (
+            ("file", "Использовать known_hosts"), ("pins", "Ввести проверенные SSH-отпечатки узлов")
+        )) == "pins":
+            inventory, _, _ = site_model(vars(values), config)
+            def remote_addresses(group):
+                for host in group.get("hosts", {}).values():
+                    if host.get("ansible_connection") != "local":
+                        yield host["ansible_host"]
+                for child in group.get("children", {}).values():
+                    yield from remote_addresses(child)
+            values.ha_fingerprints = "\n".join(
+                f"{host} {ask('Проверенный SHA256-отпечаток ' + host)}"
+                for host in sorted(set(remote_addresses(inventory["all"]))))
+        else:
+            values.known_hosts = path_field("Файл доверенных ключей SSH-серверов", "~/.ssh/known_hosts")
     return values
 
 
@@ -266,12 +300,12 @@ def run_wizard(args, parser):
     if operation == "install" and args.from_version is not None:
         raise ValueError("--from-version используется с --operation upgrade")
     options = (
-        ("aio", "AIO на Linux-ВМ по SSH"), ("ha", "HA по inventory (экспериментально)"), ("local", "AIO на локальном Docker Desktop"),
+        ("aio", "AIO на Linux-ВМ по SSH"), ("ha", "HA-кластер (экспериментально)"), ("local", "AIO на локальном Docker Desktop"),
     )
     mode = args.mode or choose("Топология", tuple(item for item in options
-                   if item[0] == "local" or item[0] in release["modes"]))
-    if mode == "ha" and mode not in release["modes"]:
-        raise ValueError("Этот дистрибутив содержит только AIO")
+                   if ("aio" if item[0] == "local" else item[0]) in release["modes"]))
+    if ("aio" if mode == "local" else mode) not in release["modes"]:
+        raise ValueError(f"В дистрибутиве отсутствует режим {mode.upper()}")
     if operation == "upgrade":
         if args.check_only or args.pam_port is not None:
             raise ValueError("--check-only и --pam-port относятся к новой установке")
@@ -315,7 +349,7 @@ def review_and_run(args, parser, release, mode, config, custom):
     if mode == "local":
         return run_local(args, release, config, plan, custom)
 
-    target = collect_target(mode, args.bundle, args.check_only)
+    target = collect_target(mode, args.bundle, args.check_only, config)
     if mode == "aio":
         validate_portal_domain(target.domain)
         validate_host_options(parser, target)

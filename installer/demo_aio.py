@@ -24,12 +24,13 @@ import zipfile
 from aio import CONNECT_PROBE, VAULT_COMPOSE_RUN, configure, install_aio, store_credentials, validate_portal_domain
 from config_storage import save_configuration, storage_options
 from external_aio import configure_external_aio
+from ha_site import BUNDLED_FIELDS, EXTERNAL_EVENTS_LABEL, PLACEMENT_HINT, FIELDS, SECRET_FIELDS, site_model
 from ha import install_ha, validate_ha_target
 from image_cache import load_command
 from install_config import config_template, port, require_text, upgrade_plan, use_portal_certificate, wizard_plan
 from local_aio import HOST, free_local_port, prepare, write_private_json
 from maintenance import local_lock, maintain, target_name
-from payload import inspect_bundle, load_manifest, materialize, native_aio
+from payload import inspect_bundle, load_manifest, materialize, native_archive
 from preflight import validate_host_target
 from wizard_config import configuration
 
@@ -38,7 +39,7 @@ WIZARD_BODY_LIMIT = 1024 * 1024
 TOPOLOGIES = ("local", "aio", "ha")
 
 
-def deployment_target(topology, check_only, values, trial):
+def deployment_target(topology, check_only, values, trial, config=None):
     if not isinstance(values, dict):
         raise ValueError("Укажите параметры площадки")
     target = SimpleNamespace(bundle=trial.bundle, check_only=check_only)
@@ -76,7 +77,13 @@ def deployment_target(topology, check_only, values, trial):
         validate_host_target(target)
     else:
         target.output = path("output")
-        target.site = path("site") if not check_only or values.get("site") else None
+        target.ha_fingerprints = values.get("ha_fingerprints", "")
+        target.site = path("site") if values.get("site") else None
+        if not target.site:
+            site_model(values, config)
+            for key in (*FIELDS, "ha_secrets"):
+                if key in values:
+                    setattr(target, key, values[key])
         validate_ha_target(target)
     return target
 
@@ -208,6 +215,9 @@ class Trial:
         self.state = {
             "release": summary["release"],
             "modes": list(summary["modes"]),
+            "ha_fields": FIELDS, "ha_bundled_fields": BUNDLED_FIELDS,
+            "ha_external_events": EXTERNAL_EVENTS_LABEL, "ha_placement_hint": PLACEMENT_HINT,
+            "ha_secrets": SECRET_FIELDS,
             "pam_port": port,
             "progress": 0,
             "can_continue": False,
@@ -329,7 +339,7 @@ class Trial:
                 write_private_json(tree / "stock.local.json", model)
                 worker_ports = prepare(tree, self.port, self.project)
                 self.update("running", "Подготовлены порты стенда", worker_ports=worker_ports)
-                images = (sorted((tree / "images").glob("*.tar.gz")) if native_aio(self.bundle)
+                images = (sorted((tree / "images").glob("*.tar.gz")) if native_archive(self.bundle)
                           else image_files(self.bundle, model))
                 for index, name in enumerate(images, start=1):
                     self.progress(25 + 40 * (index - 1) // len(images), f"Проверяю образы дистрибутива · {index} из {len(images)}")
@@ -546,8 +556,8 @@ def handler(trial, token_path, origin, html):
                 storage_values = request.pop("configuration_storage", {})
                 if topology not in TOPOLOGIES or type(check_only) is not bool or check_only and topology != "ha":
                     raise ValueError("Выберите режим установки")
-                if topology == "ha" and "ha" not in trial.state["modes"]:
-                    raise ValueError("Этот дистрибутив содержит только AIO")
+                if ("aio" if topology == "local" else topology) not in trial.state["modes"]:
+                    raise ValueError(f"В дистрибутиве отсутствует режим {topology.upper()}")
                 if operation == "upgrade":
                     installed_release = request.pop("installed_release", None)
                     if check_only or values or storage_values or set(request) - {"config_path"}:
@@ -562,7 +572,7 @@ def handler(trial, token_path, origin, html):
                 if self.path == token_path + "start" and not plan["activation_pending"]:
                     if storage_values and (check_only or not request):
                         raise ValueError("Сохранение конфигурации доступно при установке с заданными настройками")
-                    target = deployment_target(topology, check_only, values, trial)
+                    target = deployment_target(topology, check_only, values, trial, config)
                     storage = storage_options(storage_values)
             except (OSError, TypeError, ValueError) as error:
                 message = str(error) if isinstance(error, ValueError) else "Не удалось проверить параметры и файлы"

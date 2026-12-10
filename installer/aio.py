@@ -13,7 +13,7 @@ from config_storage import VAULT_KEY, VAULT_MOUNT, save_configuration
 from external_aio import configure_external_aio
 from install_config import installation_plan, read_install_config, use_portal_certificate
 from image_cache import prepare_remote_loader
-from payload import inspect_bundle, materialize, native_aio
+from payload import inspect_bundle, materialize, native_archive
 from preflight import ssh_command, ssh_environment, ssh_session, valid_host
 from stage import check_target, transfer
 
@@ -360,7 +360,7 @@ def install_aio_session(args, parameters, storage, progress):
         tree = Path(directory) / "deployment"
         progress(15, "Распаковываю дистрибутив…")
         result = materialize(args.bundle, "aio", tree)
-        stock = native_aio(args.bundle) and parameters == read_install_config()
+        stock = native_archive(args.bundle) and parameters == read_install_config()
         credentials = configure(tree, args.domain, args.profile, stock=stock)
         use_portal_certificate(tree, parameters["tls"])
         if "ca_certificate" in balance:

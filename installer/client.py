@@ -11,6 +11,7 @@ import zlib
 
 from aio import PROFILES, install_aio
 from demo_aio import add_web_options, serve
+from ha_site import FIELDS
 from ha import install_ha
 from install_config import config_template, installation_plan, read_install_config
 from maintenance import cli as maintenance_cli
@@ -51,6 +52,8 @@ def main():
     ha = commands.add_parser("install-ha", help="проверить или запустить экспериментальную установку HA на подготовленных Linux-ВМ")
     ha.add_argument("bundle", type=Path)
     ha.add_argument("output", type=Path, help="новый каталог HA на управляющей машине")
+    for key, (label, _) in FIELDS.items():
+        ha.add_argument("--" + key.replace("_", "-"), help=label)
     ha.add_argument("--site", type=Path, help="папка с inventory и настройками площадки")
     ha.add_argument("--config", type=Path, help="файл выбора внешних зависимостей")
     ha.add_argument("--user")
