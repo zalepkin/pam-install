@@ -1,0 +1,549 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Установка PAM</title>
+  <style>
+    :root {
+      color-scheme: dark; font-family: system-ui, sans-serif;
+      color: #e8edf7; background: #101623;
+      --muted: #a9b8cb; --border: #35465e; --link: #9acdff;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; padding: 34px 22px 56px; }
+    main { width: min(100%, 760px); margin: 0 auto; }
+    header { margin-bottom: 24px; }
+    h1 { margin: 0 0 8px; font-size: clamp(29px, 5vw, 42px); letter-spacing: -.035em; }
+    h2 { margin: 0 0 12px; font-size: 19px; }
+    p { margin: 0; line-height: 1.5; }
+    .muted, dt { color: var(--muted); }
+    .card { border: 1px solid var(--border); background: #192334; border-radius: 14px; padding: 22px; }
+    .card + .card { margin-top: 16px; }
+    .choices, .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .choices { margin-top: 16px; }
+    .config-options { margin-top: 14px; }
+    .config-options summary { color: var(--link); cursor: pointer; }
+    .config-help { margin: 10px 0; color: var(--muted); font-size: .92rem; }
+    .config-help a { color: var(--link); }
+    .choice { display: flex; gap: 9px; align-items: flex-start; border: 1px solid var(--border); border-radius: 9px; padding: 14px; cursor: pointer; }
+    .choice:has(input:checked) { border-color: #9acdff; background: #223b55; }
+    .choice span { display: block; color: var(--muted); font-size: .9rem; margin-top: 4px; }
+    fieldset { border: 1px solid var(--border); border-radius: 9px; margin: 15px 0 0; padding: 16px; min-width: 0; }
+    legend { padding: 0 6px; font-weight: 650; }
+    label.field { display: flex; flex-direction: column; gap: 6px; font-size: .91rem; }
+    .check-option { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+    .wide { grid-column: 1 / -1; }
+    input:not([type=radio]):not([type=checkbox]), select, textarea {
+      min-width: 0; width: 100%; padding: 9px; border-radius: 6px;
+      border: 1px solid var(--border); background: #101928; color: inherit; font: inherit;
+    }
+    input[type=file] { font-size: .8rem; }
+    textarea { resize: vertical; }
+    [data-fields] { border: 0; padding: 0; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+    button, .portal {
+      display: inline-flex; align-items: center; border: 0; border-radius: 8px; padding: 10px 15px;
+      background: var(--link); color: #142438; font: inherit; font-weight: 650;
+      text-decoration: none; cursor: pointer;
+    }
+    .secondary { color: #e9f2ff; background: #2b3d58; }
+    button:disabled { opacity: .53; cursor: default; }
+    :focus-visible { outline: 2px solid #b2d8ff; outline-offset: 3px; }
+    .status { margin-top: 12px; }
+    .alert { padding: 10px 12px; border-radius: 6px; background: #443821; color: #ffe2a6; }
+    .error { color: #ffb6b0; }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: 9px 18px; margin: 0 0 13px; }
+    dd { margin: 0; overflow-wrap: anywhere; }
+    ul { padding-left: 20px; margin: 8px 0 0; }
+    .notice { margin-top: 12px; font-size: .9rem; }
+    @media (max-width: 590px) {
+      body { padding: 24px 12px; }
+      .choices, .fields { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Установка PAM</h1>
+      <p class="muted">Полный профиль · <span id="version">загрузка…</span></p>
+    </header>
+    <section class="card" aria-labelledby="setup-title">
+      <h2 id="setup-title">Режим установки и инфраструктура</h2>
+      <form id="setup">
+        <label class="field">Топология
+          <select name="topology">
+            <option value="local">AIO · локальный стенд Docker Desktop</option>
+            <option value="aio">AIO · Linux-ВМ по SSH</option>
+            <option value="ha">HA · кластер по inventory</option>
+          </select>
+        </label>
+        <div class="choices">
+          <label class="choice"><input type="radio" name="flow" value="auto" checked>
+            <div><strong>Установить автоматически</strong><span>PostgreSQL, Kafka и хранилище из поставки. Сертификат создаст установщик.</span></div>
+          </label>
+          <label class="choice"><input type="radio" name="flow" value="custom">
+            <div><strong>Указать свою инфраструктуру</strong><span>Выбери, что использовать для каждого сервиса отдельно.</span></div>
+          </label>
+        </div>
+        <details class="config-options">
+          <summary>Готовый файл настроек (по желанию)</summary>
+          <p class="config-help">Файл <code>site.json</code> хранит выбор PostgreSQL, Kafka, хранилища, сертификатов и балансировщика. Его можно передать другому администратору или использовать при следующем запуске мастера. Для первой установки выберите один из вариантов выше.</p>
+          <label class="choice"><input type="radio" name="flow" value="config">
+            <div><strong>Использовать готовый файл</strong></div>
+          </label>
+          <fieldset id="config-file" hidden disabled>
+            <legend>Файл настроек</legend>
+            <label class="field">Путь к файлу на машине, где запущен мастер<input name="config_path" placeholder="./site.json" required></label>
+          </fieldset>
+        </details>
+
+        <div id="custom" hidden>
+          <fieldset data-section="postgresql">
+            <legend>PostgreSQL</legend>
+            <label class="field">Источник
+              <select name="source"><option value="bundled">Из поставки</option><option value="existing">Уже есть PostgreSQL</option></select>
+            </label>
+            <fieldset data-fields class="fields" hidden>
+              <label class="field">Адрес<input name="host" placeholder="postgres.example" required></label>
+              <label class="field">Порт<input name="port" type="number" value="5432" min="1" max="65535" required></label>
+              <label class="field">База данных<input name="database" placeholder="pam" required></label>
+              <label class="field">Схема PAM<input name="schema" placeholder="pam"></label>
+              <label class="field">Пользователь<input name="username" required></label>
+              <label class="field">Пароль<input name="password_file" type="password" data-secret autocomplete="new-password"></label>
+              <label class="field">Или файл с паролем<input type="file" data-secret-file="password_file"></label>
+              <label class="field">CA PostgreSQL<input name="ca_certificate" type="file" accept=".crt,.pem,.cer"></label>
+              <label class="field">Клиентский сертификат<input name="client_certificate" type="file" accept=".crt,.pem,.cer"></label>
+              <label class="field">Клиентский ключ<input name="client_key" type="file" accept=".pem,.key"></label>
+            </fieldset>
+          </fieldset>
+
+          <fieldset data-section="kafka">
+            <legend>Kafka</legend>
+            <label class="field">Источник
+              <select name="source"><option value="bundled">Из поставки</option><option value="existing">Уже есть Kafka</option></select>
+            </label>
+            <fieldset data-fields class="fields" hidden>
+              <label class="field wide">Брокеры<textarea name="bootstrap_servers" rows="2" placeholder="kafka-1.example:9093, kafka-2.example:9093" required></textarea></label>
+              <label class="field">Протокол
+                <select name="security_protocol"><option value="PLAINTEXT">PLAINTEXT</option><option value="SSL">SSL</option><option value="SASL_SSL">SASL_SSL</option><option value="SASL_PLAINTEXT">SASL_PLAINTEXT</option></select>
+              </label>
+              <label class="field" data-protocol="sasl">Механизм
+                <select name="mechanism"><option>SCRAM-SHA-512</option><option>SCRAM-SHA-256</option><option>PLAIN</option></select>
+              </label>
+              <label class="field" data-protocol="sasl">Пользователь<input name="username" required></label>
+              <label class="field" data-protocol="sasl">Пароль<input name="password_file" type="password" data-secret autocomplete="new-password"></label>
+              <label class="field" data-protocol="sasl">Или файл с паролем<input type="file" data-secret-file="password_file"></label>
+              <label class="field" data-protocol="ssl">CA Kafka<input name="ca_certificate" type="file" accept=".crt,.pem,.cer"></label>
+              <label class="field" data-protocol="ssl">Клиентский сертификат<input name="client_certificate" type="file" accept=".crt,.pem,.cer"></label>
+              <label class="field" data-protocol="ssl">Клиентский ключ<input name="client_key" type="file" accept=".pem,.key"></label>
+            </fieldset>
+          </fieldset>
+
+          <fieldset data-section="storage">
+            <legend>Хранилище записей сессий</legend>
+            <label class="field">Источник
+              <select name="source"><option value="bundled" id="bundled-storage">MinIO из поставки</option><option value="existing">Уже есть S3-совместимое хранилище</option></select>
+            </label>
+            <fieldset data-fields class="fields" hidden>
+              <label class="field">Адрес S3<input name="endpoint" type="url" placeholder="https://s3.example:9000" required></label>
+              <label class="field">Бакет<input name="bucket" placeholder="pam-sessions" required></label>
+              <label class="field">Access key<input name="access_key" autocomplete="off" required></label>
+              <label class="field">Secret key<input name="secret_key_file" type="password" data-secret autocomplete="new-password"></label>
+              <label class="field">Или файл с секретным ключом<input type="file" data-secret-file="secret_key_file"></label>
+              <label class="field">CA хранилища<input name="ca_certificate" type="file" accept=".crt,.pem,.cer"></label>
+            </fieldset>
+          </fieldset>
+
+          <fieldset data-section="tls">
+            <legend>HTTPS-сертификат портала</legend>
+            <label class="field">Источник
+              <select name="source"><option value="generated">Сгенерировать</option><option value="provided">Использовать свой сертификат</option></select>
+            </label>
+            <fieldset data-fields class="fields" hidden>
+              <label class="field">Сертификат или полная цепочка<input name="certificate" type="file" accept=".crt,.pem,.cer" required></label>
+              <label class="field">Приватный PEM-ключ<input name="private_key" type="file" accept=".pem,.key" required></label>
+            </fieldset>
+            <div class="fields" data-aio-tls>
+              <label class="field"><input name="keycloak_backend" type="checkbox"> Внутренний HTTPS Keycloak</label>
+              <label class="field"><input name="control_grpc" type="checkbox"> TLS для gRPC Control</label>
+            </div>
+          </fieldset>
+          <fieldset data-section="load_balancer">
+            <legend>Балансировщик</legend>
+            <label class="field">Источник
+              <select name="source"><option value="bundled">Из поставки</option><option value="existing">Балансировщик площадки</option></select>
+            </label>
+            <fieldset data-fields class="fields" hidden>
+              <label class="field">IPv4-адрес или VIP<input name="address" placeholder="192.0.2.10" required></label>
+              <label class="field">CA балансировщика<input name="ca_certificate" type="file" accept=".crt,.pem,.cer"></label>
+            </fieldset>
+          </fieldset>
+        </div>
+
+        <fieldset id="target-aio" data-target hidden disabled>
+          <legend>Целевая ВМ</legend>
+          <div class="fields">
+            <label class="field">DNS-имя портала<input name="domain" placeholder="pam.example.org" required></label>
+            <label class="field">Адрес ВМ<input name="host" required></label>
+            <label class="field">Порт SSH<input name="port" type="number" value="22" min="1" max="65535" required></label>
+            <label class="field">Новый каталог на ВМ<input name="directory" placeholder="/home/deployer/pam" required></label>
+            <label class="field wide">Файл для начальных учётных данных на машине мастера<input name="credentials_out" value="pam-admin.json" required></label>
+          </div>
+        </fieldset>
+        <fieldset id="target-ha" data-target hidden disabled>
+          <legend>Площадка HA</legend>
+          <label class="check-option"><input id="check-only" type="checkbox"> Проверить HA-плейбуки без доступа к ВМ</label>
+          <div class="fields">
+            <label class="field">Новый каталог на управляющей машине<input name="output" placeholder="./pam-ha"></label>
+            <label class="field">Папка площадки с inventory и настройками<input name="site" placeholder="./site" required></label>
+          </div>
+        </fieldset>
+        <fieldset id="target-ssh" data-target hidden disabled>
+          <legend>Доступ по SSH</legend>
+          <div class="fields">
+            <label class="field">SSH-логин<input name="user" required></label>
+            <label class="field">Способ входа
+              <select name="authentication"><option value="key">Приватный SSH-ключ</option><option value="password">Логин и пароль</option></select>
+            </label>
+            <label class="field wide" id="ssh-identity">Путь к приватному SSH-ключу<input name="identity" required></label>
+            <label class="field wide" id="ssh-password" hidden>Пароль SSH<input name="ssh_password" type="password" autocomplete="current-password" required disabled></label>
+            <details class="config-options wide">
+              <summary>Проверка подлинности SSH-серверов</summary>
+              <p class="config-help">SSH сверяет ключ сервера с доверенной записью в <code>known_hosts</code> при входе и по ключу, и по паролю. По умолчанию берётся файл на машине мастера. Для нового сервера сначала сверьте отпечаток ключа с администратором площадки.</p>
+              <label class="field">Другой файл <code>known_hosts</code><input name="known_hosts" placeholder="~/.ssh/known_hosts"></label>
+            </details>
+          </div>
+        </fieldset>
+        <fieldset id="target-local" data-target>
+          <legend>Локальный стенд</legend>
+          <label class="field">HTTPS-порт портала<input name="port" type="number" min="1" max="65535" placeholder="8443"></label>
+        </fieldset>
+        <fieldset id="configuration-storage" hidden disabled>
+          <legend>Сохранение настроек после установки</legend>
+          <label class="check-option"><input id="save-local" type="checkbox" checked> Сохранить копию конфигурации на диск</label>
+          <label id="local-config-directory" class="field">Папка на машине мастера<input name="configuration_directory" value="." required></label>
+          <label class="check-option notice"><input id="save-vault" type="checkbox"> Сохранить настройки во встроенном Vault для дальнейших обновлений</label>
+          <p class="config-help">Копия включает файлы паролей, сертификатов и ключей, указанные при настройке.</p>
+        </fieldset>
+
+        <div class="actions">
+          <button id="review" class="secondary" type="button">Проверить параметры</button>
+          <button id="start" type="submit" disabled>Установить AIO</button>
+        </div>
+        <p id="feedback" class="status" role="status" hidden></p>
+      </form>
+    </section>
+
+    <section id="plan" class="card" aria-labelledby="plan-title" hidden>
+      <h2 id="plan-title">План установки</h2>
+      <dl id="sources"></dl>
+      <div id="pending" class="alert" hidden>
+        <strong>С этими параметрами запуск недоступен</strong>
+        <ul id="pending-items"></ul>
+      </div>
+      <p id="plan-ok" class="muted" hidden>Конфигурация готова к запуску.</p>
+    </section>
+
+    <section class="card" id="job-status" aria-labelledby="status-title">
+      <h2 id="status-title">Состояние установки</h2>
+      <p id="status" class="muted" role="status" aria-live="polite"></p>
+      <div id="result" class="notice" hidden>
+        <dl id="credentials" hidden><dt>Логин</dt><dd><code id="login"></code></dd><dt>Пароль</dt><dd><code id="password"></code></dd></dl>
+        <p id="result-path" hidden></p>
+        <p id="configuration-result" hidden></p>
+        <ul id="configuration-warnings" class="alert" hidden></ul>
+        <a id="portal" class="portal" target="_blank" rel="noopener noreferrer">Открыть портал PAM</a>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const form = byId("setup");
+    const start = byId("start");
+    const review = byId("review");
+    const sections = [...form.querySelectorAll("[data-section]")];
+    const topology = form.elements.topology;
+    const configFile = byId("config-file");
+    const configStorage = byId("configuration-storage");
+    const targets = [...form.querySelectorAll("[data-target]")];
+    const labels = {postgresql: "PostgreSQL", kafka: "Kafka", storage: "Хранилище сессий", tls: "Сертификат портала", load_balancer: "Балансировщик"};
+    let phase = "loading";
+    let lastPlan = null;
+    let busy = false;
+    let generation = 0;
+    let pollTimer;
+
+    function custom() {
+      return form.elements.flow.value === "custom";
+    }
+
+    function checkOnly() {
+      return topology.value === "ha" && byId("check-only").checked;
+    }
+
+    function sync() {
+      byId("custom").hidden = !custom();
+      configFile.disabled = configFile.hidden = form.elements.flow.value !== "config";
+      configStorage.disabled = configStorage.hidden = form.elements.flow.value === "auto" || checkOnly();
+      const localDirectory = byId("local-config-directory");
+      localDirectory.hidden = form.elements["save-local"].checked === false;
+      form.elements.configuration_directory.disabled = localDirectory.hidden;
+      if (!configFile.disabled) configFile.closest("details").open = true;
+      for (const target of targets) {
+        const active = target.id === "target-ssh" ? topology.value !== "local" && !checkOnly()
+          : target.id === "target-" + topology.value;
+        target.disabled = target.hidden = !active;
+      }
+      const passwordAuth = form.elements.authentication.value === "password";
+      byId("ssh-identity").hidden = form.elements.identity.disabled = passwordAuth;
+      byId("ssh-password").hidden = form.elements.ssh_password.disabled = !passwordAuth;
+      form.elements.site.required = !checkOnly();
+      form.elements.output.placeholder = checkOnly() ? "./pam-ha-check" : "./pam-ha";
+      byId("bundled-storage").textContent = topology.value === "ha" ? "NFS из поставки" : "MinIO из поставки";
+      start.textContent = checkOnly() ? "Проверить плейбуки HA" : topology.value === "ha" ? "Установить HA" : "Установить AIO";
+      if (phase === "idle") {
+        byId("status").textContent = checkOnly() ? "Дистрибутив готов к локальной проверке." : "Дистрибутив готов к установке.";
+      }
+      const aioTls = form.querySelector("[data-aio-tls]");
+      aioTls.hidden = topology.value === "ha";
+      for (const field of aioTls.querySelectorAll("input")) field.disabled = aioTls.hidden;
+      for (const section of sections) {
+        const source = section.querySelector("[name=source]");
+        const fields = section.querySelector("[data-fields]");
+        section.disabled = !custom();
+        fields.disabled = fields.hidden = !["existing", "provided"].includes(source.value);
+        if (section.dataset.section !== "kafka") continue;
+        const protocol = fields.querySelector("[name=security_protocol]").value;
+        for (const field of fields.querySelectorAll("[data-protocol]")) {
+          const show = field.dataset.protocol === "sasl" ? protocol.startsWith("SASL") : protocol.endsWith("SSL");
+          field.hidden = !show;
+          field.querySelector("input,select").disabled = !show;
+        }
+      }
+      review.disabled = busy || phase === "running" || phase === "loading";
+      start.hidden = phase === "ready";
+      const needsPlan = form.elements.flow.value !== "auto";
+      start.disabled = busy || phase !== "idle" || needsPlan && (!lastPlan || lastPlan.activation_pending.length > 0);
+      if (needsPlan && !lastPlan && !busy && phase === "idle") {
+        start.title = "Сначала проверьте параметры";
+      } else {
+        start.removeAttribute("title");
+      }
+    }
+
+    function invalidate() {
+      ++generation;
+      lastPlan = null;
+      byId("plan").hidden = true;
+      byId("feedback").hidden = true;
+      sync();
+    }
+    function updateForm(event) {
+      if (configStorage.contains(event.target)) sync();
+      else invalidate();
+    }
+    form.addEventListener("input", updateForm);
+    form.addEventListener("change", updateForm);
+
+    async function payload(action) {
+      const request = {topology: topology.value, check_only: checkOnly()};
+      if (action === "start") {
+        const target = {};
+        for (const container of targets.filter((group) => !group.disabled)) {
+          for (const field of container.querySelectorAll("[name]:not(:disabled)")) {
+            const value = field.type === "password" ? field.value : field.value.trim();
+            if (value) target[field.name] = field.type === "number" ? Number(value) : value;
+          }
+        }
+        if (topology.value === "ha" && !target.output) target.output = form.elements.output.placeholder;
+        request.target = target;
+        if (!configStorage.disabled) {
+          const storage = {};
+          if (!form.elements.configuration_directory.disabled) storage.directory = form.elements.configuration_directory.value.trim();
+          if (form.elements["save-vault"].checked) storage.vault = true;
+          request.configuration_storage = storage;
+        }
+      }
+      if (form.elements.flow.value === "config") return {...request, config_path: form.elements.config_path.value.trim()};
+      if (!custom()) return request;
+      const settings = {};
+      const files = {};
+      for (const section of sections) {
+        const name = section.dataset.section;
+        settings[name] = {};
+        for (const field of section.querySelectorAll("[name],[data-secret-file]")) {
+          if (field.matches(":disabled")) continue;
+          if (field.type === "file") {
+            if (field.files.length) {
+              const nameInConfig = field.dataset.secretFile ?? field.name;
+              if (files[name]?.[nameInConfig] !== undefined) {
+                throw new Error("Укажите пароль или файл с паролем, выбрав один вариант.");
+              }
+              files[name] ??= {};
+              files[name][nameInConfig] = await field.files[0].text();
+            }
+          } else if (field.dataset.secret !== undefined) {
+            if (field.value) {
+              files[name] ??= {};
+              files[name][field.name] = field.value;
+            }
+          } else if (field.type === "checkbox") {
+            if (field.checked) settings[name][field.name] = true;
+          } else if (field.value.trim()) {
+            let value = field.value.trim();
+            if (field.name === "bootstrap_servers") value = value.split(/[\s,]+/);
+            if (field.type === "number") value = Number(value);
+            settings[name][field.name] = value;
+          }
+        }
+      }
+      return {...request, settings, files};
+    }
+
+    function showPlan(plan) {
+      lastPlan = plan;
+      const list = byId("sources");
+      list.replaceChildren();
+      for (const [name, service] of Object.entries(plan.services)) {
+        const key = document.createElement("dt");
+        const value = document.createElement("dd");
+        key.textContent = labels[name];
+        const description = {existing: "Клиентский сервис", bundled: "Из поставки", generated: "Сгенерировать", provided: "Свой сертификат"};
+        const endpoint = Array.isArray(service.endpoint) ? service.endpoint.join(", ") : service.endpoint;
+        value.textContent = description[service.source] + (endpoint ? " · " + endpoint : "");
+        if (service.checks) {
+          const checks = document.createElement("p");
+          checks.className = "muted";
+          checks.textContent = "Перед запуском: " + service.checks.join(", ");
+          value.append(checks);
+        }
+        list.append(key, value);
+      }
+      const pending = byId("pending-items");
+      pending.replaceChildren();
+      for (const message of plan.activation_pending) {
+        const item = document.createElement("li");
+        item.textContent = message;
+        pending.append(item);
+      }
+      byId("pending").hidden = plan.activation_pending.length === 0;
+      byId("plan-ok").hidden = !byId("pending").hidden;
+      byId("plan-ok").textContent = checkOnly() ? "Параметры готовы к локальной проверке." : "Конфигурация готова к запуску.";
+      byId("plan").hidden = false;
+      sync();
+    }
+
+    async function post(action) {
+      if (busy) return;
+      const controls = action === "start" ? form.elements : form.querySelectorAll(
+        "#custom input, #custom select, #custom textarea, #config-file input"
+      );
+      for (const control of controls) {
+        if (control.willValidate && !control.reportValidity()) return;
+      }
+      const current = generation;
+      busy = true;
+      const feedback = byId("feedback");
+      feedback.hidden = true;
+      sync();
+      try {
+        let body;
+        try {
+          body = await payload(action);
+        } catch (error) {
+          feedback.textContent = error.message || "Не удалось прочитать файл.";
+          feedback.classList.add("error");
+          feedback.hidden = false;
+          return;
+        }
+        if (current !== generation) return;
+        const response = await fetch(action, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(body),
+        });
+        const result = await response.json();
+        if (current === generation) {
+          if (result.services) showPlan(result);
+          if (result.error) {
+            feedback.textContent = result.error;
+            feedback.classList.add("error");
+            feedback.hidden = false;
+          }
+        }
+        if (response.status === 202) {
+          if (current === generation) {
+            for (const field of form.querySelectorAll("input[type=password],input[type=file]")) field.value = "";
+          }
+          await refresh();
+        }
+      } catch {
+        feedback.textContent = "Не удалось связаться с мастером.";
+        feedback.classList.add("error");
+        feedback.hidden = false;
+      } finally {
+        busy = false;
+        sync();
+      }
+    }
+
+    async function refresh() {
+      clearTimeout(pollTimer);
+      try {
+        const response = await fetch("state", {cache: "no-store"});
+        if (!response.ok) throw new Error();
+        const state = await response.json();
+        phase = state.phase;
+        byId("version").textContent = state.release;
+        byId("target-local").querySelector("input").placeholder = state.pam_port ?? 8443;
+        byId("status").textContent = state.message;
+        byId("status").classList.toggle("error", phase === "error");
+        if (phase === "ready") {
+          byId("credentials").hidden = !state.username;
+          byId("login").textContent = state.username ?? "";
+          byId("password").textContent = state.password ?? "";
+          const portal = byId("portal");
+          portal.hidden = !state.portal;
+          if (state.portal) portal.href = state.portal;
+          const path = byId("result-path");
+          path.hidden = !(state.credentials_file || state.directory);
+          if (state.credentials_file) path.textContent = "Файл с учётными данными: " + state.credentials_file;
+          else if (state.directory) path.textContent = "Каталог установки: " + state.directory;
+          const storage = byId("configuration-result");
+          const locations = [];
+          if (state.configuration_file) locations.push("Файл настроек: " + state.configuration_file);
+          if (state.vault_configuration) locations.push("Конфигурация в Vault: " + state.vault_configuration);
+          storage.textContent = locations.join(" · ");
+          storage.hidden = !locations.length;
+          const warnings = byId("configuration-warnings");
+          warnings.replaceChildren();
+          for (const message of state.configuration_warnings ?? []) {
+            const item = document.createElement("li");
+            item.textContent = message;
+            warnings.append(item);
+          }
+          warnings.hidden = !warnings.childElementCount;
+          byId("result").hidden = false;
+        }
+        if (phase === "running") pollTimer = setTimeout(refresh, 1500);
+        sync();
+      } catch {
+        byId("status").textContent = "Нет связи с локальным установщиком.";
+        pollTimer = setTimeout(refresh, 2500);
+      }
+    }
+    review.addEventListener("click", () => post("plan"));
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!start.disabled && !start.hidden) post("start");
+    });
+    sync();
+    refresh();
+  </script>
+</body>
+</html>

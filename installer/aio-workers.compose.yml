@@ -1,0 +1,19 @@
+# PAM 2.7.2.2612010757, профиль отдельных воркеров.
+# Control и выпуск сертификатов находятся на основной ВМ.
+services:
+  worker-ssh:
+    depends_on: !reset {}
+  audit-log-sender-ssh:
+    depends_on: !override
+      worker-ssh:
+        condition: service_healthy
+  worker-rdp-proxy:
+    depends_on: !reset {}
+  worker-rdp-ctl:
+    depends_on: !override
+      worker-rdp-proxy:
+        condition: service_started
+  audit-log-sender-rdp:
+    depends_on: !override
+      worker-rdp-ctl:
+        condition: service_started
