@@ -1,9 +1,11 @@
 """Read the offline PAM release format without access to build infrastructure."""
+import gzip
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import tarfile
 import tempfile
 import zipfile
 
@@ -101,7 +103,65 @@ def describe(manifest):
     }
 
 
+def native_aio(bundle):
+    with bundle.open("rb") as source:
+        return source.read(2) == b"\x1f\x8b"
+
+
+def read_native_aio(bundle, tree=None):
+    files = set()
+    directories = set()
+    size = 0
+    release = None
+    try:
+        with gzip.open(bundle, "rb") as stream, tarfile.open(fileobj=stream, mode="r|") as archive:
+            for member in archive:
+                if member.name in (".", "./") and member.isdir():
+                    continue
+                name = str(safe_relative(member.name.removeprefix("./")))
+                if name in files or name in directories:
+                    raise ValueError(f"Повторяющийся путь в поставке: {name}")
+                if member.isdir():
+                    directories.add(name)
+                    if tree is not None:
+                        (tree / name).mkdir(parents=True, exist_ok=True)
+                    continue
+                if not member.isfile() or member.issparse():
+                    raise ValueError(f"Неподдерживаемый тип файла: {name}")
+                files.add(name)
+                size += member.size
+                source = archive.extractfile(member)
+                if name == "envs/.env":
+                    if member.size > MANIFEST_LIMIT:
+                        raise ValueError("Слишком большой envs/.env")
+                    data = source.read()
+                    match = re.search(rb"^RELEASE_VERSION=([a-zA-Z0-9._+-]+)\s*$", data, re.M)
+                    release = match[1].decode() if match else None
+                if tree is not None:
+                    target = tree / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with target.open("xb") as output:
+                        if name == "envs/.env":
+                            output.write(data)
+                        else:
+                            shutil.copyfileobj(source, output, BLOCK)
+                    target.chmod(member.mode & 0o777)
+            while stream.read(BLOCK):
+                pass
+    except tarfile.TarError as error:
+        raise ValueError(f"Повреждён архив AIO: {error}") from error
+    required = {"Makefile", "compose/stacks/all.compose.yml", "compose/overlays/all.compose.yml"}
+    if not release or required - files or not any(name.startswith("images/") for name in files):
+        raise ValueError("Ожидается штатный архив AIO с Makefile, профилем all и образами")
+    check_layout(files, directories, "Makefile")
+    return {"release": release, "components": {}, "modes": {
+        "aio": {"entrypoint": "Makefile", "files": len(files), "bytes": size}
+    }}
+
+
 def inspect_bundle(bundle, verify=False):
+    if native_aio(bundle):
+        return read_native_aio(bundle)
     with zipfile.ZipFile(bundle) as archive:
         manifest = load_manifest(archive)
         verified = set()
@@ -121,6 +181,17 @@ def inspect_bundle(bundle, verify=False):
 def materialize(bundle, mode, output):
     if output.exists() or output.is_symlink():
         raise ValueError(f"Каталог назначения уже существует: {output}")
+    if native_aio(bundle):
+        if mode != "aio":
+            raise ValueError("Этот дистрибутив содержит только AIO")
+        with tempfile.TemporaryDirectory(prefix=".pam-unpack-", dir=output.parent) as stage:
+            tree = Path(stage) / "deployment"
+            tree.mkdir(mode=0o700)
+            summary = read_native_aio(bundle, tree)
+            if output.exists() or output.is_symlink():
+                raise ValueError(f"Каталог назначения уже существует: {output}")
+            tree.rename(output)
+        return {"release": summary["release"], "mode": mode, "entrypoint": "Makefile"}
     with zipfile.ZipFile(bundle) as archive:
         manifest = load_manifest(archive)
         layout = manifest["modes"][mode]

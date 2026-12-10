@@ -499,6 +499,9 @@
         if (!response.ok) throw new Error();
         const state = await response.json();
         phase = state.phase;
+        const ha = topology.querySelector('option[value="ha"]');
+        ha.hidden = ha.disabled = !state.modes.includes("ha");
+        if (ha.disabled && topology.value === "ha") topology.value = "aio";
         byId("version").textContent = state.release;
         byId("target-local").querySelector("input").placeholder = state.pam_port ?? 8443;
         byId("status").textContent = state.message;

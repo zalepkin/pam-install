@@ -10,6 +10,7 @@ import zipfile
 import zlib
 
 from aio import PROFILES, install_aio
+from demo_aio import add_web_options, serve
 from ha import install_ha
 from install_config import config_template, installation_plan, read_install_config
 from payload import MODES, inspect_bundle, materialize, sha256
@@ -62,6 +63,8 @@ def main():
         "config-template",
         description="Сохраните шаблон командой: python3 pam-installer.pyz config-template > site.json",
     )
+    web = commands.add_parser("web", help="открыть локальный веб-мастер установки")
+    add_web_options(web)
     wizard = commands.add_parser("wizard", help="интерактивная установка AIO, HA или локального стенда в терминале")
     wizard.add_argument("bundle", type=Path)
     wizard.add_argument("--mode", choices=(*MODES, "local"))
@@ -87,6 +90,9 @@ def main():
             with args.bundle.open("rb") as source:
                 if sha256(source) != args.sha256.lower():
                     raise ValueError("SHA-256 дистрибутива не совпадает с предоставленной суммой")
+        if args.command == "web":
+            serve(args, web)
+            return 0
         if args.command == "prepare":
             output = args.output.parent.resolve(strict=True) / args.output.name
             result = materialize(args.bundle, args.mode, output)

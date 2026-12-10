@@ -24,6 +24,8 @@ def main():
             "stage.py", "terminal_wizard.py", "wizard_config.py",
         ):
             shutil.copyfile(source / module, app / module)
+        (app / "demo").mkdir()
+        shutil.copyfile(source / "demo/index.html", app / "demo/index.html")
         output = scratch / "pam-installer.pyz"
         zipapp.create_archive(app, output, interpreter="/usr/bin/env python3", compressed=True)
         output.chmod(0o755)

@@ -99,9 +99,13 @@ def prepare(root, port, project=PROJECT, compose=None):
     for name, rule in rules.items():
         labels = services[name]["labels"]
         target = next(
-            value for key, value in labels.items()
-            if key.endswith(".loadbalancer.server.port")
+            (value for key, value in labels.items() if key.endswith(".loadbalancer.server.port")),
+            None,
         )
+        if target is None and name == "worker-rdp-ctl":
+            target = services[name]["environment"].get("RDPCTL_WS_AUDIT_PORT")
+        if not target:
+            raise ValueError(f"В профиле AIO отсутствует порт HTTP-сервиса {name}")
         routers[name] = {
             "rule": rule, "entryPoints": ["https"], "service": name, "tls": {},
         }

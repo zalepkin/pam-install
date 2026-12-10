@@ -12,7 +12,7 @@ import tempfile
 from config_storage import VAULT_KEY, VAULT_MOUNT, save_configuration
 from external_aio import configure_external_aio
 from install_config import installation_plan, read_install_config, use_portal_certificate
-from payload import inspect_bundle, materialize
+from payload import inspect_bundle, materialize, native_aio
 from preflight import ssh_command, ssh_environment, ssh_session, valid_host
 from stage import check_target, transfer
 
@@ -83,14 +83,19 @@ if [ -n "$existing" ] || [ -n "$volumes" ]; then
     exit 51
 fi
 
+if [ "$7" = stock ]; then
+    make "$profile" || exit 62
+fi
 refs=$(compose config --images) || exit 52
 [ -n "$refs" ] || exit 52
 services=$(compose config --services) || exit 52
 [ -n "$services" ] || exit 52
+if [ "$7" != stock ]; then
 for image in images/*.tar.gz; do
     [ -f "$image" ] || exit 53
     docker load --input "$image" >/dev/null || exit 53
 done
+fi
 for image in $refs; do
     platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image") || exit 54
     [ "$platform" = linux/amd64 ] || exit 54
@@ -105,7 +110,7 @@ failed_job() {
       *) return 1 ;;
     esac
 }
-if ! compose up -d --pull never --no-build; then
+if [ "$7" != stock ] && ! compose up -d --pull never --no-build; then
     if failed_job external-postgresql-check; then exit 59; fi
     if failed_job kafka-init; then exit 60; fi
     if failed_job external-storage-check; then exit 61; fi
@@ -185,6 +190,7 @@ def save_aio_vault(args, payload):
                    stderr=subprocess.DEVNULL, timeout=60, check=True, env=ssh_environment(args))
 
 APPLY_ERRORS = {
+    62: "Штатная цель Makefile завершилась с ошибкой",
     51: "Docker уже содержит сеть, контейнеры или тома PAM либо Docker недоступен",
     52: "Docker Compose не смог построить конфигурацию выбранного профиля",
     53: "Не удалось загрузить локальный Docker-образ",
@@ -267,7 +273,7 @@ def configure_startup_order(tree):
 
 
 
-def configure(tree, domain, profile):
+def configure(tree, domain, profile, *, stock=False):
     paths = (
         "Makefile", "envs/.env", f"compose/stacks/{profile}.compose.yml",
         f"compose/overlays/{profile}.compose.yml", f"envs/stacks/{profile}.env",
@@ -279,13 +285,15 @@ def configure(tree, domain, profile):
     username = base.get("KEYCLOAK_USERS_PAM_ADMIN_USERNAME", "").strip().strip("'\x22")
     if not username or set(SECRET_VARIABLES) - base.keys():
         raise ValueError("Шаблоны учётных данных не совпадают с поддерживаемым форматом AIO")
-    if profile == "all":
+    if profile == "all" and not stock:
         fix_stock_event_filters(tree)
         configure_startup_order(tree)
     values = {name: "PAM9a" + secrets.token_hex(18) for name in SECRET_VARIABLES}
     fd = os.open(tree / ".env", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as output:
         output.write(f"VIRTUAL_HOST={domain}\n")
+        if stock:
+            output.write(f"TARGET={profile}\n")
         for name, value in values.items():
             output.write(f"{name}={value}\n")
     return {"username": username, "password": values["KEYCLOAK_USERS_PAM_ADMIN_PASSWORD"]}
@@ -325,7 +333,8 @@ def install_aio_session(args, parameters, storage):
     with tempfile.TemporaryDirectory(prefix="pam-install-aio-") as directory:
         tree = Path(directory) / "deployment"
         result = materialize(args.bundle, "aio", tree)
-        credentials = configure(tree, args.domain, args.profile)
+        stock = native_aio(args.bundle) and parameters == read_install_config()
+        credentials = configure(tree, args.domain, args.profile, stock=stock)
         use_portal_certificate(tree, parameters["tls"])
         if "ca_certificate" in balance:
             target = tree / "volumes/traefik/certs-custom/lb-ca.pem"
@@ -338,7 +347,8 @@ def install_aio_session(args, parameters, storage):
     command = ssh_command(
         args, shlex.join(("sh", "-c", APPLY, "pam-aio", args.directory, args.profile, args.domain,
                                balance.get("address", ""), balance_ca,
-                               str(parameters["tls"].get("control_grpc", False)).lower())),
+                               str(parameters["tls"].get("control_grpc", False)).lower(),
+                               "stock" if stock else "custom")),
     )
     completed = subprocess.run(
         command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

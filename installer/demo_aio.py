@@ -5,6 +5,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import pkgutil
 from pathlib import Path
 import re
 import secrets
@@ -25,7 +26,7 @@ from external_aio import configure_external_aio
 from ha import install_ha, validate_ha_target
 from install_config import config_template, port, require_text, upgrade_plan, use_portal_certificate, wizard_plan
 from local_aio import HOST, prepare, write_private_json
-from payload import inspect_bundle, load_manifest, materialize
+from payload import inspect_bundle, load_manifest, materialize, native_aio
 from preflight import validate_host_target
 from wizard_config import configuration
 
@@ -198,8 +199,10 @@ class Trial:
         self.project = f"pam-aio-demo-{secrets.token_hex(4)}"
         scratch = "/private/tmp" if sys.platform == "darwin" else None
         self.root = resume if resume is not None else Path(tempfile.mkdtemp(prefix="pam-aio-demo-", dir=scratch))
+        summary = inspect_bundle(bundle)
         self.state = {
-            "release": inspect_bundle(bundle)["release"],
+            "release": summary["release"],
+            "modes": list(summary["modes"]),
             "pam_port": port,
             "phase": "idle",
             "message": "Дистрибутив готов. Установка начнётся по кнопке.",
@@ -281,7 +284,8 @@ class Trial:
                 model = stock_config(tree, self.project, log)
                 write_private_json(tree / "stock.local.json", model)
                 prepare(tree, self.port, self.project)
-                images = image_files(self.bundle, model)
+                images = (sorted((tree / "images").glob("*.tar.gz")) if native_aio(self.bundle)
+                          else image_files(self.bundle, model))
                 for index, name in enumerate(images, start=1):
                     self.update("running", f"Загружаю образы из дистрибутива · {index} из {len(images)}")
                     subprocess.run(
@@ -384,6 +388,8 @@ def handler(trial, token_path, origin, html):
                 storage_values = request.pop("configuration_storage", {})
                 if topology not in TOPOLOGIES or type(check_only) is not bool or check_only and topology != "ha":
                     raise ValueError("Выберите режим установки")
+                if topology == "ha" and "ha" not in trial.state["modes"]:
+                    raise ValueError("Этот дистрибутив содержит только AIO")
                 if operation == "upgrade":
                     installed_release = request.pop("installed_release", None)
                     if check_only or values or storage_values or set(request) - {"config_path"}:
@@ -416,21 +422,22 @@ def handler(trial, token_path, origin, html):
     return Handler
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_web_options(parser):
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--wizard-port", type=int, default=18765)
     parser.add_argument("--pam-port", type=int, default=8443)
     parser.add_argument("--resume", type=Path, help="показать уже развернутый локальный стенд")
     parser.add_argument("--token-file", type=Path, help="сохранить прежнюю ссылку при перезапуске мастера")
-    args = parser.parse_args()
+
+
+def serve(args, parser):
     if any(not 1 <= port <= 65535 for port in (args.wizard_port, args.pam_port)):
         parser.error("Недопустимый порт")
     if args.wizard_port == args.pam_port:
         parser.error("Для мастера и портала нужны разные порты")
     resume = args.resume.resolve(strict=True) if args.resume is not None else None
     trial = Trial(args.bundle.resolve(strict=True), args.pam_port, resume, args.wizard_port)
-    html = (Path(__file__).parent / "demo" / "index.html").read_bytes()
+    html = pkgutil.get_data("demo_aio", "demo/index.html")
     token = args.token_file.read_text().strip() if args.token_file else secrets.token_urlsafe(24)
     if not re.fullmatch(r"[a-zA-Z0-9_-]{32,64}", token):
         parser.error("Некорректный токен локального мастера")
@@ -445,4 +452,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_web_options(parser)
+    serve(parser.parse_args(), parser)

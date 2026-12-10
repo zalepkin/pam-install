@@ -254,9 +254,13 @@ def run_wizard(args, parser):
     operation = args.operation or "install"
     if operation == "install" and args.from_version is not None:
         raise ValueError("--from-version используется с --operation upgrade")
-    mode = args.mode or choose("Топология", (
+    options = (
         ("aio", "AIO на Linux-ВМ по SSH"), ("ha", "HA по inventory"), ("local", "AIO на локальном Docker Desktop"),
-    ))
+    )
+    mode = args.mode or choose("Топология", tuple(item for item in options
+                   if item[0] == "local" or item[0] in release["modes"]))
+    if mode == "ha" and mode not in release["modes"]:
+        raise ValueError("Этот дистрибутив содержит только AIO")
     if operation == "upgrade":
         if args.check_only or args.pam_port is not None:
             raise ValueError("--check-only и --pam-port относятся к новой установке")
