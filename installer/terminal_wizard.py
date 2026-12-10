@@ -10,7 +10,7 @@ from catalog import LABELS, catalog_dir, discover, variants
 from aio import PROFILES, install_aio, validate_portal_domain
 from config_storage import storage_options
 from demo_aio import Trial
-from ha_site import BUNDLED_FIELDS, EXTERNAL_EVENTS_LABEL, PLACEMENT_HINT, FIELDS, SECRET_FIELDS, site_model
+from ha_site import BUNDLED_FIELDS, EXTERNAL_EVENTS_LABEL, PLACEMENT_HINT, REGISTRY_HINT, FIELDS, SECRET_FIELDS, site_model
 from ha import install_ha, validate_ha_target
 from install_config import port, read_install_config, upgrade_plan, validate_install_config, wizard_plan
 from local_aio import free_local_port
@@ -249,6 +249,9 @@ def collect_target(mode, bundle, check_only, config):
                 label = EXTERNAL_EVENTS_LABEL
             if optional:
                 label += ". " + PLACEMENT_HINT
+            if key == "ha_registry":
+                optional = True
+                label += ". " + REGISTRY_HINT
             setattr(values, key, ask(label, default or None, optional=optional))
         if sys.stdin.isatty() and yes("Задать свои пароли сервисов HA? По умолчанию мастер генерирует их"):
             values.ha_secrets = {}

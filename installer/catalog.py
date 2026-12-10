@@ -108,14 +108,7 @@ def discover(directory):
             version, _, mode = match.groups()
             if (path, mode) in claimed:
                 continue
-            if mode == "ha" and version_key(version) == version_key("2.7.2"):
-                pairs = [p for p, m in native if m and m[3] == "aio" and version_key(m[1]) == version_key(version)]
-                if pairs:
-                    kits.extend(Kit(version, mode, path, p) for p in pairs)
-                else:
-                    kits.append(Kit(version, mode, path, problem=f"Добавьте архив PAM {version} AIO"))
-            else:
-                kits.append(Kit(version, mode, path))
+            kits.append(Kit(version, mode, path))
         elif path.suffix == ".zip":
             try:
                 data = inspect_bundle(path)

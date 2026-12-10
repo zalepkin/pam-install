@@ -721,12 +721,12 @@
             const input = document.createElement("input");
             input.name = name;
             input.value = defaultValue;
-            input.required = !["ha_events", "ha_ssh_workers", "ha_rdp_workers"].includes(name);
+            input.required = !["ha_registry", "ha_events", "ha_ssh_workers", "ha_rdp_workers"].includes(name);
             label.append(input);
             if (!input.required) {
               const hint = document.createElement("small");
               hint.className = "muted";
-              hint.textContent = state.ha_placement_hint;
+              hint.textContent = name === "ha_registry" ? state.ha_registry_hint : state.ha_placement_hint;
               label.append(hint);
             }
             if (["ha_pg", "ha_lb", "ha_nfs"].includes(name)) {

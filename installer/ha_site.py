@@ -17,6 +17,7 @@ FIELDS = {
     "ha_ssh_workers": ("ВМ для установки SSH-воркеров (IPv4 через запятую)", ""),
     "ha_rdp_workers": ("ВМ для установки RDP-воркеров (IPv4 через запятую)", ""),
     "ha_port": ("Порт SSH для узлов", "22"),
+    "ha_registry": ("Реестр образов HA (например, registry.corp:5000/pam)", ""),
     "ha_home": ("Каталог PAM на узлах", "/opt/bizone"),
 }
 
@@ -62,6 +63,24 @@ def addresses(value, label):
     return hosts
 
 
+REGISTRY_HINT = "Оставьте пустым, если недостающие образы уже загружены в Docker на основных узлах."
+
+
+def registry_prefix(value):
+    if value is not None and not isinstance(value, str):
+        raise ValueError("Адрес реестра HA должен быть строкой")
+    value = (value or "").strip().removesuffix("/")
+    if not value:
+        return ""
+    host, _, namespace = value.partition("/")
+    match = re.fullmatch(r"([a-z0-9]+(?:[.-][a-z0-9]+)*)(?::([0-9]{1,5}))?", host)
+    if (not match or not ("." in host or ":" in host or host == "localhost")
+            or match[2] and not 1 <= int(match[2]) <= 65535
+            or namespace and not re.fullmatch(r"[a-z0-9]+(?:[._/-][a-z0-9]+)*", namespace)):
+        raise ValueError("Укажите DNS-имя реестра с доменом или адрес с портом, без https:// и данных входа")
+    return value
+
+
 def site_model(values, config):
     fields = {}
     for key, (label, default) in FIELDS.items():
@@ -69,6 +88,7 @@ def site_model(values, config):
         if not isinstance(value, str):
             raise ValueError(f"{label}: требуется текст")
         fields[key] = value.strip()
+    registry_prefix(fields["ha_registry"])
     domain = fields["ha_domain"]
     validate_portal_domain(domain)
     if domain.replace(".", "").isdigit():

@@ -25,7 +25,7 @@ from catalog import catalog_dir, catalog_page, discover, variants
 from aio import CONNECT_PROBE, VAULT_COMPOSE_RUN, configure, install_aio, store_credentials, validate_portal_domain
 from config_storage import save_configuration, storage_options
 from external_aio import configure_external_aio
-from ha_site import BUNDLED_FIELDS, EXTERNAL_EVENTS_LABEL, PLACEMENT_HINT, FIELDS, SECRET_FIELDS, site_model
+from ha_site import BUNDLED_FIELDS, EXTERNAL_EVENTS_LABEL, PLACEMENT_HINT, REGISTRY_HINT, FIELDS, SECRET_FIELDS, site_model
 from ha import install_ha, validate_ha_target
 from image_cache import load_command
 from install_config import config_template, port, require_text, upgrade_plan, use_portal_certificate, wizard_plan
@@ -217,7 +217,7 @@ class Trial:
             "release": summary["release"],
             "modes": list(summary["modes"]),
             "ha_fields": FIELDS, "ha_bundled_fields": BUNDLED_FIELDS,
-            "ha_external_events": EXTERNAL_EVENTS_LABEL, "ha_placement_hint": PLACEMENT_HINT,
+            "ha_external_events": EXTERNAL_EVENTS_LABEL, "ha_placement_hint": PLACEMENT_HINT, "ha_registry_hint": REGISTRY_HINT,
             "ha_secrets": SECRET_FIELDS,
             "pam_port": port,
             "progress": 0,

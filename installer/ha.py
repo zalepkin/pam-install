@@ -19,7 +19,7 @@ from config_storage import VAULT_KEY, VAULT_MOUNT, save_configuration
 from external_ha import POSTGRES_IMAGE, S3_IMAGE, configure_external_ha
 from external_services import existing
 from ubuntu_ha import configure_ubuntu
-from ha_site import FIELDS, site_model, write_site
+from ha_site import FIELDS, registry_prefix, site_model, write_site
 from install_config import read_install_config, wizard_plan
 from audit import image_metadata
 from payload import native_archive, load_manifest, materialize, verify_blob
@@ -128,7 +128,7 @@ def copy_site(tree, source):
     return environment
 
 
-def native_images(bundle, tree, release, shared, companion=None):
+def native_images(tree, shared, companion=None):
     def tags(path):
         with path.open("rb") as source:
             return [tag for item in image_metadata(source) if item["platform"] == "linux/amd64"
@@ -139,12 +139,8 @@ def native_images(bundle, tree, release, shared, companion=None):
         for tag in tags(path):
             images[tag] = str(path.relative_to(tree))
     missing = {f"images/{tag.split('/')[-1].replace(':', '_')}.tar.gz": tag for tag in shared if tag not in images}
-    if missing:
-        companions = [companion] if companion else sorted(bundle.parent.glob(f"bz-pam-{release}.*-aio.tar.gz"))
-        if len(companions) != 1:
-            raise ValueError(f"Рядом с архивом HA нужен один штатный архив AIO {release} для образов " +
-                             ", ".join(missing.values()))
-        with tarfile.open(companions[0], mode="r|gz", bufsize=1024 * 1024) as archive:
+    if missing and companion:
+        with tarfile.open(companion, mode="r|gz", bufsize=1024 * 1024) as archive:
             for member in archive:
                 name = member.name.removeprefix("./")
                 if name not in missing or not member.isfile() or member.issparse():
@@ -176,7 +172,7 @@ def image_plan(bundle, tree, config, companion=None):
     if image is None:
         raise ValueError("В дистрибутиве отсутствует версия HA-деплоера")
     if native_archive(bundle):
-        images = native_images(bundle, tree, image[1].split(":")[1], shared, companion)
+        images = native_images(tree, shared, companion)
     else:
         with zipfile.ZipFile(bundle) as archive:
             manifest = load_manifest(archive)
@@ -195,8 +191,7 @@ def image_plan(bundle, tree, config, companion=None):
                                 verify_blob(archive, name, info, output)
                             images[tag] = name
                             break
-                    else:
-                        raise ValueError(f"В дистрибутиве отсутствует образ {tag} для HA")
+
     if image[1] not in images:
         raise ValueError("В пакете не найден штатный HA-образ деплоя")
     controller = images.pop(image[1])
@@ -208,7 +203,7 @@ def image_plan(bundle, tree, config, companion=None):
                 aliases[tag.replace("/bitnami/", "/bitnamilegacy/")] = tag
         if not aliases and not any(tag.startswith("localhost/bitnamilegacy/kafka:") for tag in images):
             raise ValueError("В дистрибутиве отсутствует образ брокера Kafka для HA")
-    return image[1], controller, images, aliases
+    return image[1], controller, images, aliases, [tag for tag in shared if tag not in images]
 
 
 def docker_runner(tree, deployer, *, offline=False):
@@ -301,6 +296,27 @@ def check_node(address, node_port, groups, args, log):
                    f"{address}: нужен подготовленный systemd-хост без уже настроенного экземпляра PAM",
                    timeout=45, env=ssh_environment(node))
     return node if app else None
+
+
+def prepare_node_images(node, tags, registry, log):
+    docker = ["sudo", "-n", "docker"]
+    for tag in tags:
+        source = registry + "/" + tag.removeprefix("localhost/") if registry else tag
+
+        def run(arguments, error, capture=False):
+            return run_logged(ssh_command(node, shlex.join(docker + arguments)), log,
+                              f"{node.host}: {error}", timeout=900, capture=capture,
+                              env=ssh_environment(node))
+
+        if registry:
+            run(["pull", "--platform", "linux/amd64", source],
+                f"не удалось загрузить {source}. Проверьте доступ Docker к реестру от имени root")
+        platform = run(["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", source],
+                       f"образ {source} недоступен. Укажите реестр HA или загрузите образ на узел", True)
+        if platform.strip() != b"linux/amd64":
+            raise ValueError(f"{node.host}: для {source} требуется linux/amd64")
+        if source != tag:
+            run(["tag", source, tag], f"не удалось присвоить образу {source} тег {tag}")
 
 
 def load_nodes(tree, nodes, images, aliases, log):
@@ -472,7 +488,8 @@ def install_ha(args, config=None, storage=None, progress=lambda percent, message
     if pending:
         raise ValueError(". ".join(pending))
     settings = validate_ha_target(args)
-    inputs = {key: getattr(args, key) for key in (*FIELDS, "ha_secrets") if getattr(args, key, None) is not None}
+    registry = registry_prefix(getattr(args, "ha_registry", None))
+    inputs = {key: getattr(args, key) for key in (*FIELDS, "ha_secrets") if key != "ha_registry" and getattr(args, key, None) is not None}
     if inputs and args.site:
         raise ValueError("Выберите поля площадки или --site")
     model = site_model(inputs, config) if inputs or (not args.site and not args.check_only) else None
@@ -509,8 +526,8 @@ def install_ha(args, config=None, storage=None, progress=lambda percent, message
         skip.add("load-balancer")
     steps.extend(step for step in STEPS if step[0] not in skip)
     progress(30, "Проверяю состав поставки HA…")
-    deployer, controller, images, aliases = image_plan(args.bundle, tree, config, getattr(args, "companion", None))
-    result.update(directory=str(tree), image_count=len(images), aliases=aliases, checks_only=args.check_only,
+    deployer, controller, images, aliases, node_images = image_plan(args.bundle, tree, config, getattr(args, "companion", None))
+    result.update(directory=str(tree), image_count=len(images), aliases=aliases, node_images=node_images, registry=registry, checks_only=args.check_only,
                   parameters_to_connect=custom)
     fd = os.open(tree / "install-ha.log", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "wb") as log, ssh_session(args):
@@ -546,6 +563,9 @@ def install_ha(args, config=None, storage=None, progress=lambda percent, message
         run_playbooks(tree, environment, deployer, args, domain, balance, log,
                       [("prerequisites", prereq.name, ())])
         progress(50, "Загружаю образы на узлы…")
+        for node in apps:
+            if "pam_main" in nodes[(node.host, node.port)]:
+                prepare_node_images(node, node_images, registry, log)
         load_nodes(tree, apps, images, aliases, log)
         progress(70, "Выполняю плейбуки HA…")
         run_playbooks(tree, environment, deployer, args, domain, balance, log, steps)
