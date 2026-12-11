@@ -18,7 +18,7 @@ import zipfile
 from config_storage import VAULT_KEY, VAULT_MOUNT, save_configuration
 from external_ha import POSTGRES_IMAGE, S3_IMAGE, configure_external_ha
 from external_services import existing
-from ubuntu_ha import configure_ubuntu
+from ubuntu_ha import UBUNTU, configure_ubuntu
 from ha_site import FIELDS, registry_prefix, site_model, write_site
 from install_config import read_install_config, wizard_plan
 from audit import image_metadata
@@ -76,12 +76,17 @@ POSTGRES_PREREQUISITES = """
   become: true
   tasks:
     - name: Configure creation of the PAM cluster by pg-single
-      when: ansible_os_family == 'Astra Linux' or (ansible_distribution == 'Ubuntu' and ansible_distribution_version == '26.04')
+      when: ansible_os_family == 'Astra Linux' or {ubuntu}
       block:
         - name: Install PostgreSQL cluster management
           ansible.builtin.apt:
             name: postgresql-common
             state: present
+        - name: Install locale tools for the PostgreSQL role on Ubuntu
+          ansible.builtin.apt:
+            name: locales
+            state: present
+          when: {ubuntu}
         - name: Check for a cluster using the PAM port
           ansible.builtin.command: pg_lsclusters --no-header
           register: pg_clusters
@@ -95,7 +100,7 @@ POSTGRES_PREREQUISITES = """
             path: /etc/postgresql-common/createcluster.conf
             regexp: '^#?\\s*create_main_cluster\\s*='
             line: 'create_main_cluster = false'
-"""
+""".replace("{ubuntu}", UBUNTU)
 
 
 def run_logged(command, log, label, timeout=300, capture=False, source=None, env=None):
@@ -510,8 +515,7 @@ def install_ha(args, config=None, storage=None, progress=lambda percent, message
         template = tree / "hosts/example/inventory/group_vars/all/01_sensetive.yml"
         if (settings / template.name).read_bytes() == template.read_bytes():
             raise ValueError("В настройках площадки остались штатные примеры секретов")
-    if result["release"] == "2.7.2":
-        configure_ubuntu(tree)
+    configure_ubuntu(tree)
     environment = copy_site(tree, args.site.resolve(strict=True) if args.site else None)
     if model:
         write_site(environment, model)

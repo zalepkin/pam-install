@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 
+from ubuntu_ha import UBUNTU_POSTGRES
+
 DEFAULT_KNOWN_HOSTS = Path("~/.ssh/known_hosts")
 KEY_SSH_OPTIONS = ("BatchMode=yes", "IdentitiesOnly=yes")
 PASSWORD_SSH_OPTIONS = (
@@ -156,8 +158,9 @@ def check_facts(facts, role):
         system = facts.get("id", "")
         release = facts.get("version_id", "")
         if not (system in ("altlinux", "alt", "altsp") or (system == "astra" and release.startswith("1.8"))
-                or (system == "ubuntu" and release == "26.04")):
-            issues.append("Для HA нужна Astra 1.8, ALT SP 10.2 или Ubuntu 26.04 LTS")
+                or (system == "ubuntu" and release in UBUNTU_POSTGRES)):
+            ubuntu_versions = ", ".join(UBUNTU_POSTGRES)
+            issues.append(f"Для HA нужна Astra 1.8, ALT SP 10.2 или Ubuntu LTS {ubuntu_versions}")
         if version(facts.get("python", "")) < (3, 7, 0):
             issues.append("Для удалённого запуска Ansible Core 2.17 нужен Python 3.7 или новее")
         if facts.get("become") != "yes":
